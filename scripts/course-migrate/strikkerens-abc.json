@@ -1,0 +1,361 @@
+{
+  "world": "sodesign.no",
+  "slug": "strikkerens-abc",
+  "title": "Strikkerens A-B-C",
+  "album": "Strikkerens A-B-C",
+  "folder": "kurs/strikkerens-abc",
+  "metaArea": "#STRIKKESKOLEN #STRIKKERENSABC",
+  "glossary": "strikking",
+  "language": "no",
+  "product": {
+    "kind": "library",
+    "status": "draft",
+    "access": {
+      "type": "membership",
+      "ref": "den-lille-strikkeskolen"
+    },
+    "category": [
+      "Garn og utstyr"
+    ],
+    "level": null
+  },
+  "source": {
+    "system": "kajabi",
+    "product_id": 503165,
+    "product": "Den lille strikkeskolen",
+    "module": "Strikkerens A-B-C"
+  },
+  "videoDir": "/Volumes/T7/Kajabi/video/den-lille-strikkeskolen/strikkerens-abc/Komprimert",
+  "lessons": [
+    {
+      "lesson_id": 2155426120,
+      "title": "Garn – Alafosslopi fra Istex",
+      "type": "text",
+      "info": "- Innhold: 100 % ull\n- Vekt og lengde: 100 gram = 100 meter\n- Pinner: 6 mm\n- Strikkefasthet: 13 masker = 10 cm\n- Vask: Håndvask maks 30 °C - Tørkes flatt\n\n---\n\nAlafosslopi er laget av ull fra islandsk sau. Ulla inneholder både dekkhår og underull. Dekkhår er det stive robuste som ligger på utsiden. Dekkhårene sørger for at vann og skitt ikke kommer seg inn til selve pelsen på sauen. Garnet blir derfor vannavstøtende og er perfekt til bruk i tur og mark. Underulla er det som holder på varmen det er mykere enn dekkhårene.\n\nGarnet regnes som tykt og oppleves raskt å strikke med. Plaggene må vaskes for hånd med såpe beregnet for ull, men ofte holder det å henge det opp for en liten luft da ulla er selvrensende.\n\nGarnet kan klø, og flere som er sensitiv i huden opplever at de ikke kan ha garnet rett på huden. I utgangspunktet er ikke islandsk ull beregnet til å ha rett på kroppen, så prøv først med et tynt lag ull underst. Genseren blir også mykere etter en vask og etter det er blitt brukt.\n\nAnbefaler dette garnet på sterkeste for deg som ferdes i naturen!\n\n{{img:2155426120-Alafosslopi.png}}",
+      "images": [
+        "2155426120-Alafosslopi.png"
+      ],
+      "category_id": 2149704567
+    },
+    {
+      "lesson_id": 2155426106,
+      "title": "Garn – Fritidsgarn fra Sandnes Garn",
+      "type": "text",
+      "info": "- Innhold: 100 % ull\n- Vekt og lengde: 50 gram = 70 meter\n- Pinner: 5,5 mm\n- Strikkefasthet: 15 masker = 10 cm\n- Vask: Håndvask maks 30 °C - Tørkes flatt\n\n---\n\nFritidsgarn kommer fra norsk Sau, og det produseres i norge. Fritidsgarn er et kardegarn, noe som betyr at ulla ligger \"hulter til bulter\" i motsetning til kamgarn der ulla ligger mer parallelt. Dette viser seg i at garnet ser grovt ut, det er mer luft mellom ulla og plaggene blir lette. Garnet inneholder underull som er godt og varmt og er et godt alternativ til turplagg.\n\nPlagg strikket i Fritidsgarn bør håndvaskes på maks 30 grader med såpe laget for ull. Plagget vil være selvrensende så ofte holder det kun å henge plagg ut til lufting.\n\nGarn strikket i norsk ull har lang levetid, det er slitesterkt og kan holde i generasjoner. Garnet anbefales til turplagg hvor man skal holde varmen, og er også perfekt til toving.\n\n{{img:2155426106-Fritidsgarn.png}}",
+      "images": [
+        "2155426106-Fritidsgarn.png"
+      ],
+      "category_id": 2149704567
+    },
+    {
+      "lesson_id": 2155426130,
+      "title": "Garn – Peer Gynt fra Sandnes Garn",
+      "type": "text",
+      "info": "- Innhold: 100 % ull\n- Vekt og lengde: 50 gram = 91 meter\n- Pinner: 3,5 - 4 mm\n- Strikkefasthet: 22 masker = 10 cm\n- Vask: Håndvask eller ullprogram maks 30 °C - Tørkes flatt\n\n---\n\nPeer Gynt kommer fra norsk sau. Garnet har faktisk vært på markedet helt siden 1938! Det er et kamgarn, som betyr at ulla ligger parallelt og ikke \"hulter til bulter\" slik som kardegarn. Garnet oppleves mykt pga. at det er færre fiber som stikker ut. Peer Gynt gir varme plagg som nupper lite.\n\nPlagg strikket i Peer Gynt kan vaskes i maskin på ullprogram maks 30 °C. Det anbefales å vaskes separat for en mest skånsom vask. Ikke bruk vaskepose, da dette kan føre til økt friksjon som gjør at plagget toves. Ulla er selvrensende så ofte holder det å henge det opp til lufting.\n\nPeer Gynt er et mellomtykt garn som egner seg supert til genser og koftestrikk. Anbefales for den som ønsker et rent ullgarn uten superwash-behandling.\n\n{{img:2155426130-Peer_Gynt.png}}",
+      "images": [
+        "2155426130-Peer_Gynt.png"
+      ],
+      "category_id": 2149704567
+    },
+    {
+      "lesson_id": 2155426132,
+      "title": "Garn – Merinoull fra Sandnes Garn",
+      "type": "text",
+      "info": "- Innhold: 100 % merinoull\n- Vekt og lengde: 50 gram = 105 meter\n- Pinner: 3,5 mm\n- Strikkefasthet: 22 masker = 10 cm\n- Vask: Ullprogram maks 30 °C - Tørkes flatt\n\n---\n\nMerinoull fra Sandnes Garn er et mykt garn som ikke klør. Dette garnet har nesten ingen overflødige fibre som stikker ut. Derfor har det liten sjanse for å irritere sensitiv hud. Garnet kan nesten se ut som bomull på overflaten. Merinoull er isolerende, varmende og leder godt fukt bort fra kroppen.\n\nDette er et superwash-garn. Dvs. at man fjerner de naturlige skjellene fra ullfibrene med syrebad og klor. Deretter tilføres et belegg med polymer, så fibrene får et nytt beskyttende lag som en film over hvert fiber. Dette laget forhindrer at fibrene klistres sammen og at klærne krymper under vask (forhindrer toving).  Polymer er et plaststoff og derfor ikke naturlig, men det er ikke allergifremkallende eller skadelig.\n\nPga superwash-behandlingen tåler Merinoullen hyppig maskinvask, noe som gjør den godt egnet til barneklær f.eks.\n\n{{img:2155426132-Merinoull.png}}",
+      "images": [
+        "2155426132-Merinoull.png"
+      ],
+      "category_id": 2149704567
+    },
+    {
+      "lesson_id": 2155426134,
+      "title": "Garn – Smart fra Sandnes Garn",
+      "type": "text",
+      "info": "- Innhold: 100 % ull\n- Vekt og lengde: 50 gram = 100 meter\n- Pinner: 3,5 mm\n- Strikkefasthet: 22 masker = 10 cm\n- Vask: Ullprogram 40 °C - Tørkes flatt\n\n---\n\nSmart inneholder ull fra Sau med opprinnelse fra Uruguay. Garnet er lett og mykt og egner seg godt til klær som trenger å vaskes ofte. Garnet er nemlig superwash-behandlet.\n\nAt garnet er et superwash-garn betyr at man fjerner de naturlige skjellene fra ullfibrene med syrebad og klor. Deretter tilføres et belegg med polymer, så fibrene får et nytt beskyttende lag som en film over hvert fiber. Dette laget forhindrer at fibrene klistres sammen og at klærne krymper under vask (forhindrer toving).  Polymer er et plaststoff og derfor ikke naturlig, men det er ikke allergifremkallende eller skadelig.\n\nUlla er isolerende og varmer godt. Den leder fuktighet bort, og holder på varmen selv når plagget er blitt fuktig.\n\n{{img:2155426134-ceb2f67-e40c-4c4f-626-107630a6c63_Smart.png}}",
+      "images": [
+        "2155426134-ceb2f67-e40c-4c4f-626-107630a6c63_Smart.png"
+      ],
+      "category_id": 2149704567
+    },
+    {
+      "lesson_id": 2155426137,
+      "title": "Garn – Alpakka Ull fra Sandnes Garn",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704567,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155426141,
+      "title": "Garn – Sisu fra Sandnes Garn",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704567,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155426200,
+      "title": "Garn – Alpakka fra Sandnes Garn",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704567,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155426338,
+      "title": "Garn – Mandarin Petit fra Sandnes Garn",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704567,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155426111,
+      "title": "Garn – Vams fra Rauma Garn",
+      "type": "text",
+      "info": "- Innhold: 100 % ull\n- Vekt og lengde: 50 gram = 83 meter\n- Pinner: 5 - 6 mm\n- Strikkefasthet: 16 - 14 masker = 10 cm\n- Vask: Håndvask maks 30 °C - Tørkes flatt\n\n---\n\nVams kommer fra norsk Sau, og det produseres i norge. Vams er et kardegarn, noe som betyr at ulla ligger \"hulter til bulter\" i motsetning til kamgarn der ulla ligger mer parallelt. Dette viser seg i at garnet ser grovt ut, det er mer luft mellom ulla og plaggene blir lette. Garnet inneholder underull som er godt og varmt og er et godt alternativ til turplagg.\n\nPlagg strikket i Vams bør håndvaskes på maks 30 grader med såpe laget for ull. Plagget vil være selvrensende så ofte holder det kun å henge plagg ut til lufting.\n\nGarn strikket i norsk ull har lang levetid, det er slitesterkt og kan holde i generasjoner. Garnet anbefales til turplagg hvor man skal holde varmen, og er også perfekt til toving. Alle farger i Vams kan toves, BORTSETT fra bleket hvit 00.\n\n{{img:2155426111-Vams.png}}",
+      "images": [
+        "2155426111-Vams.png"
+      ],
+      "category_id": 2149704567
+    },
+    {
+      "lesson_id": 2155426127,
+      "title": "Garn – 3-tråds strikkegarn fra Rauma Garn",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704567,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155426138,
+      "title": "Garn – Finull fra Rauma Garn",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704567,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155426181,
+      "title": "Garn – Puno fra Rauma Garn",
+      "type": "text",
+      "info": "- Innhold: 68 % baby alpakka, 10 % ekstra fin merino, 22 % polyamid\n- Vekt og lengde: 50 gram = 110 meter\n- Pinner: 5 - 6 mm\n- Strikkefasthet: 16 - 14 masker = 10 cm\n- Vask: Håndvask maks 30 °C - Tørkes flatt\n\n---\n\nPuno** **er et såkalt «blow yarn». Det vil si at fine alpakka- og merinoullfibre blåses inn i en smal strømpe av polyamid som igjen danner et meget lett og luftig garn. Blandingen av alpakka og merino gjør i tillegg at garnet er svært mykt og behagelig å ha på.\n\nDet er greit å vite at blow yarn ikke har like mye elastisitet som et vanlig tvinnet garn i ull. En vrangbord i blow yarn blir derfor mindre spenstig enn om du bruker et tvinngarn.\n\n{{img:2155426181-Puno.png}}",
+      "images": [
+        "2155426181-Puno.png"
+      ],
+      "category_id": 2149704567
+    },
+    {
+      "lesson_id": 2155426189,
+      "title": "Garn – Sumatra fra Rauma Garn",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704567,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155426487,
+      "title": "Garn – Pandora fra Rauma Garn",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704567,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155426179,
+      "title": "Garn – JH design ull/Høylandsull",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704567,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155426274,
+      "title": "Garn – Sterk fra Du Store Alpakka",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704567,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155426905,
+      "title": "Garn – Cortina soft fra Gjestal",
+      "type": "text",
+      "info": "- Innhold: 100 % ull\n- Vekt og lengde: 50 gram = 55 meter\n- Pinner: 8 mm\n- Strikkefasthet: 12 masker = 10 cm\n- Vask: Håndvask maks 30 °C - Tørkes flatt\n\n---\n\nCortina Soft er et tykt, ubehandlet garn i ren, ny ull. Garnet egner seg godt til tykke gensere, interiør og toving. Garnet oppleves noe mykere enn garn som Alafosslopi, Fritidsgarn eller Vams.\n\nAlle farger av Cortina Soft kan toves, BORTSETT fra bleket hvit 794\n\n{{img:2155426905-Cortina_Soft_.png}}",
+      "images": [
+        "2155426905-Cortina_Soft_.png"
+      ],
+      "category_id": 2149704567
+    },
+    {
+      "lesson_id": 2166713444,
+      "title": "Garn – Lanolin Wool fra Dale",
+      "type": "text",
+      "info": "- Innhold: 100 % ren ny ull\n- Vekt og lengde: 50 gram = 100 meter\n- Pinner: 4 mm\n- Strikkefasthet: 22 masker = 10 cm\n- Vask: Ullprogram 30 °C - Tørkes flatt\n\n---\n\nLanolin Wool er et 4 tråds ullgarn som ivaretar ullas opprinnelige egenskaper. Lanolin er et naturlig ullfett som finnes i ulla, men ofte forsvinner en del av det ved vasking og farging. I dette garnet tilsettes lanolin igjen etter farging av garnet som er med på å gjøre ulla mer selvrensende og vannavstøtende.\n\nDet gir et garn med de beste bruksegenskapene til f.eks. bleiebukser, ullundertøy, sokker og alle typer plagg til sport og fritid.\n\n{{img:2166713444-70d766-aab4-8258-812-edaea8eb053_Lanolin_Wool.png}}",
+      "images": [
+        "2166713444-70d766-aab4-8258-812-edaea8eb053_Lanolin_Wool.png"
+      ],
+      "category_id": 2149704567
+    },
+    {
+      "lesson_id": 2155428060,
+      "title": "Pinner – Hva er en rundpinne",
+      "type": "video",
+      "file": "2155428060-pinner-hva-er-en-rundpinne.mp4",
+      "category_id": 2149704569
+    },
+    {
+      "lesson_id": 2155428062,
+      "title": "Pinner – Hva er strømpepinner/settepinner/5-pinner?",
+      "type": "video",
+      "file": "2155428062-pinner-hva-er-strompepinner-settepinner-5-pinner.mp4",
+      "category_id": 2149704569
+    },
+    {
+      "lesson_id": 2155428079,
+      "title": "Pinner – Hva er par-pinner",
+      "type": "video",
+      "file": "2155428079-pinner-hva-er-par-pinner.mp4",
+      "category_id": 2149704569
+    },
+    {
+      "lesson_id": 2155428081,
+      "title": "Pinner – Crazy trio",
+      "type": "video",
+      "file": "2155428081-pinner-crazy-trio.mp4",
+      "category_id": 2149704569
+    },
+    {
+      "lesson_id": 2155428053,
+      "title": "Pinner – Metall",
+      "type": "video",
+      "file": "2155428053-pinner-metall.mp4",
+      "category_id": 2149704569
+    },
+    {
+      "lesson_id": 2155428054,
+      "title": "Pinner – Bambus",
+      "type": "video",
+      "file": "2155428054-pinner-bambus.mp4",
+      "category_id": 2149704569
+    },
+    {
+      "lesson_id": 2155428057,
+      "title": "Pinner – Bjørk",
+      "type": "video",
+      "file": "2155428057-pinner-bjork.mp4",
+      "category_id": 2149704569
+    },
+    {
+      "lesson_id": 2155428083,
+      "title": "Pinner – Utskiftbare pinner",
+      "type": "video",
+      "file": "2155428083-pinner-utskiftbare-pinner.mp4",
+      "category_id": 2149704569
+    },
+    {
+      "lesson_id": 2156178419,
+      "title": "Pinner – Firkantende pinner",
+      "type": "video",
+      "file": "2156178419-pinner-firkantende-pinner.mp4",
+      "category_id": 2149704569
+    },
+    {
+      "lesson_id": 2155428087,
+      "title": "Utstyr – Målebånd",
+      "type": "text",
+      "info": "Målebånd, eller annet måleutstyr, er kjekt å ha for å måle lengden på strikkeprosjektet underveis, men også for å kunne måle strikkefasthet.\n\n---\n\n{{img:2155428087-Skjermbilde_2022-03-01_kl._14.34.14.png}}",
+      "images": [
+        "2155428087-Skjermbilde_2022-03-01_kl._14.34.14.png"
+      ],
+      "category_id": 2149704575
+    },
+    {
+      "lesson_id": 2155428090,
+      "title": "Utstyr – Saks",
+      "type": "text",
+      "info": "Saks er nødvendig for en strikker. Man vet aldri når en tråd må klippes, så ha alltid en saks på lur i strikkeveska :)\n\n---\n\n{{img:2155428090-Skjermbilde_2022-03-01_kl._14.39.05.png}}",
+      "images": [
+        "2155428090-Skjermbilde_2022-03-01_kl._14.39.05.png"
+      ],
+      "category_id": 2149704575
+    },
+    {
+      "lesson_id": 2155428091,
+      "title": "Utstyr – Maskemarkør",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704575,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155428095,
+      "title": "Utstyr – Omgangsteller",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704575,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155428096,
+      "title": "Utstyr – Maskeholder",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704575,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155428100,
+      "title": "Utstyr – Strikkefingerbøl",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704575,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2155428102,
+      "title": "Utstyr – Stoppenål",
+      "type": "text",
+      "info": "Stoppenål, eller ullnål må vi strikkere ha for å kunne feste tråder og sy/montere sammen våre strikkeprosjekt. En stoppenål bør ha et stort øye slik at du lett får garnet gjennom. Stoppenåler kommer i forskjellige størrelser, så man kan variere ut i fra hvor tykt eller tynt garnet er.\n\nDu kan bruke butte eller spisse stoppenåler. Spisse stoppenåler er kjekke om du trenger å lett \"komme gjennom\" garnet/plagget, men er ofte ikke nødvendig. Butte stoppenåler bryter ikke gjennom garnet/plagget like lett. Begge typer fungerer utmerket til festing av tråder.\n\n---\n\n{{img:2155428102-Skjermbilde_2022-03-01_kl._14.42.08.png}}",
+      "images": [
+        "2155428102-Skjermbilde_2022-03-01_kl._14.42.08.png"
+      ],
+      "category_id": 2149704575
+    },
+    {
+      "lesson_id": 2155428103,
+      "title": "Utstyr – Oppbevaring",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704575,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2156199447,
+      "title": "Utstyr – Pinnemåler",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "category_id": 2149704575,
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2156513832,
+      "title": "Strikkeoppskrift-guiden – Informasjons-delen",
+      "type": "text",
+      "info": "I denne PDF-en bryter jeg ned hvordan man tolker informasjons-delen av en strikkeoppskrift. Det er den aller første delen av strikkeoppskriften som inneholder den informasjonen du trenger FØR du starter å strikke :)",
+      "pdf": "Tolking_av_informasjons-del.pdf",
+      "pdfLabel": "Last ned: Tolking av informasjons-delen (PDF)",
+      "category_id": 2149986168
+    },
+    {
+      "lesson_id": 2156514906,
+      "title": "Strikkeoppskrift-guiden – Forkortelser",
+      "type": "text",
+      "info": "Her finner du en liste over de mest vanlige forkortelsene du finner i strikking. Det kan være greit å vite at selv om det finnes forkortelser de fleste bruker, er det ingen fasit på dett og du kan komme over forkortelser som ser annerledes ut.",
+      "pdf": "Forkortelser.pdf",
+      "pdfLabel": "Last ned: Forkortelser (PDF)",
+      "category_id": 2149986168,
+      "kajabi_status": "draft"
+    }
+  ]
+}

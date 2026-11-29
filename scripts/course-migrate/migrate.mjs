@@ -439,8 +439,32 @@ async function uploadPdf(lesson, name = lesson.pdf, stateKey = lesson.lesson_id)
   return state.files[stateKey]
 }
 
+// An image inside a text lesson (Strikkerens A-B-C, 2026-11-29): uploaded next to the PDFs, placed
+// where the lesson's text says {{img:<file>}}.
+async function uploadImage(lesson, name) {
+  const file = path.join(path.dirname(m.videoDir), 'bilder', name)
+  const stateKey = `${lesson.lesson_id}:img:${name}`
+  if (!fs.existsSync(file)) { log(`image not downloaded yet: ${name}`); return null }
+  const digest = sha256(file)
+  const have = state.files[stateKey]
+  if (have && have.sha256 === digest) return have
+  const ext = path.extname(name).toLowerCase()
+  const type = ext === '.png' ? 'image/png' : ext === '.gif' ? 'image/gif' : ext === '.webp' ? 'image/webp' : 'image/jpeg'
+  const key = `${m.folder}/bilder/${slugify(name.replace(/\.[a-z0-9]+$/i, ''))}${ext}`
+  await uploadFile(key, file, type, { course: m.slug, kind: 'image', lesson: lesson.title, lesson_id: lesson.lesson_id, sha256: digest, source: `${m.source.system}:${m.source.product_id}/${lesson.category_id ?? m.source.category_id}/${lesson.lesson_id}` })
+  state.files[stateKey] = { key, sha256: digest, bytes: fs.statSync(file).size, name }
+  save()
+  log(`image uploaded: ${key}`)
+  return state.files[stateKey]
+}
+
 const minutes = (s) => Math.max(1, Math.round(s / 60))
 const videoCount = () => m.lessons.filter((l) => l.type === 'video').length
+// A Kajabi draft with no video and no text is moved as a title only; the rest of the text lessons are pages.
+const EMPTY_DRAFT = '_Kladd i Kajabi, uten video og uten tekst._'
+const emptyCount = () => m.lessons.filter((l) => l.type !== 'video' && (l.info || '').trim() === EMPTY_DRAFT).length
+const pageCount = () => m.lessons.filter((l) => l.type !== 'video').length - emptyCount()
+const libraryCounts = () => [`${videoCount()} videoer`, pageCount() ? `${pageCount()} sider` : '', emptyCount() ? `${emptyCount()} titler uten innhold ennå` : ''].filter(Boolean)
 function aboutMarkdown(d, steps, totalS) {
   const tag = (h) => `#${String(h).replace(/^#/, '').replace(/\s+/g, '').toLowerCase()}`
   if (LIBRARY) return [
@@ -454,9 +478,9 @@ function aboutMarkdown(d, steps, totalS) {
     `**Passer for:** ${d.for_whom}`,
     '',
     // A Kajabi draft moved as a step has no video (2026-11-29): count videos, and name the rest.
-    `**${videoCount()} videoer** · **ca. ${minutes(totalS)} min**${steps.length > videoCount() ? ` · ${steps.length - videoCount()} titler uten video ennå` : ''}`,
+    `**${libraryCounts()[0]}** · **ca. ${minutes(totalS)} min**${libraryCounts().slice(1).map((x) => ` · ${x}`).join('')}`,
     '',
-    '**Videoene**',
+    steps.length > videoCount() ? '**Innhold**' : '**Videoene**',
     ...steps.map((st, i) => `${i + 1}. ${st.title}${st.duration_s ? ` (${minutes(st.duration_s)} min)` : ''}`),
     '',
     `**Stikkord:** ${(d.keywords || []).join(' · ')}`,
@@ -528,7 +552,7 @@ async function saveGraph() {
   const accessText = product.access && product.access.type === 'membership' ? 'Inkludert i medlemskapet Den lille strikkeskolen' : (product.prices[0] ? `${product.prices[0].amount} kr` : '')
   const nodes = [{
     id: 'produkt', label: 'Produkt', type: 'fulltext', visible: true, bibl: [], position: { x: 0, y: 0 },
-    info: `**${LIBRARY ? `Videosamling · ${videoCount()} videoer${total > videoCount() ? ` og ${total - videoCount()} titler uten video` : ''}` : `Kurs · ${total} steg`} · ca. ${minutes(totalS)} min video**${accessText ? `\n\n${accessText}` : ''}\n\nStatus: ${product.status}. Dette er produktnoden: metadata.product styrer tilgang, kort og nettbutikk.`,
+    info: `**${LIBRARY ? `Videosamling · ${libraryCounts().join(', ')}` : `Kurs · ${total} steg`} · ca. ${minutes(totalS)} min video**${accessText ? `\n\n${accessText}` : ''}\n\nStatus: ${product.status}. Dette er produktnoden: metadata.product styrer tilgang, kort og nettbutikk.`,
     metadata: { product },
   }]
   const edges = []
@@ -559,7 +583,8 @@ async function saveGraph() {
     const order = i + 1
     // node_id keeps the id a step already has when a step is inserted before it (Bikkjekaldt draft, 2026-11-29).
     const nid = lesson.node_id || `l${String(order).padStart(2, '0')}-${slugify(lesson.title)}`
-    const stepLabel = `${stepWord} ${order} av ${total} – ${lesson.title}`
+    // In a library a text lesson is a page, not a video (Strikkerens A-B-C, 2026-11-29).
+    const stepLabel = `${LIBRARY && lesson.type !== 'video' ? 'Side' : stepWord} ${order} av ${total} – ${lesson.title}`
     const base = { id: nid, label: stepLabel, visible: true, bibl: [], position: { x: 0, y: order * 120 } }
     // A lesson that was a draft in Kajabi is moved too (architect decision 2026-11-29); the flag says so,
     // and is absent on every other lesson so their nodes stay what they were.
@@ -597,7 +622,8 @@ async function saveGraph() {
       }
     } else {
       const p = pdfParts(lesson)
-      nodes.push({ ...base, type: STEP_TYPE || 'fulltext', info: `${lesson.info || ''}${p.note}`, metadata: { lesson: { ...lessonMeta, ...p.meta } } })
+      const text = (lesson.info || '').replace(/\{\{img:([^}]+)\}\}/g, (all, f) => pdfUrls[`${lesson.lesson_id}:img:${f}`] ? `![](${pdfUrls[`${lesson.lesson_id}:img:${f}`]})` : '')
+      nodes.push({ ...base, type: STEP_TYPE || 'fulltext', info: `${text}${p.note}`, metadata: { lesson: { ...lessonMeta, ...p.meta } } })
     }
     edges.push({ source: prev, target: nid, type: 'next', label: 'next' })
     prev = nid
@@ -753,6 +779,7 @@ for (const lesson of m.lessons) {
 for (const lesson of m.lessons) {
   if (lesson.pdf) await uploadPdf(lesson)
   for (const x of lesson.extraPdfs || []) await uploadPdf(lesson, x.file, `${lesson.lesson_id}:${x.file}`)
+  for (const x of lesson.images || []) await uploadImage(lesson, x)
 }
 await courseImage()
 await describeCourse()
