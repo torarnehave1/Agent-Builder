@@ -440,6 +440,7 @@ async function uploadPdf(lesson, name = lesson.pdf, stateKey = lesson.lesson_id)
 }
 
 const minutes = (s) => Math.max(1, Math.round(s / 60))
+const videoCount = () => m.lessons.filter((l) => l.type === 'video').length
 function aboutMarkdown(d, steps, totalS) {
   const tag = (h) => `#${String(h).replace(/^#/, '').replace(/\s+/g, '').toLowerCase()}`
   if (LIBRARY) return [
@@ -452,7 +453,8 @@ function aboutMarkdown(d, steps, totalS) {
     '',
     `**Passer for:** ${d.for_whom}`,
     '',
-    `**${steps.length} videoer** · **ca. ${minutes(totalS)} min**`,
+    // A Kajabi draft moved as a step has no video (2026-11-29): count videos, and name the rest.
+    `**${videoCount()} videoer** · **ca. ${minutes(totalS)} min**${steps.length > videoCount() ? ` · ${steps.length - videoCount()} titler uten video ennå` : ''}`,
     '',
     '**Videoene**',
     ...steps.map((st, i) => `${i + 1}. ${st.title}${st.duration_s ? ` (${minutes(st.duration_s)} min)` : ''}`),
@@ -526,7 +528,7 @@ async function saveGraph() {
   const accessText = product.access && product.access.type === 'membership' ? 'Inkludert i medlemskapet Den lille strikkeskolen' : (product.prices[0] ? `${product.prices[0].amount} kr` : '')
   const nodes = [{
     id: 'produkt', label: 'Produkt', type: 'fulltext', visible: true, bibl: [], position: { x: 0, y: 0 },
-    info: `**${LIBRARY ? `Videosamling · ${total} videoer` : `Kurs · ${total} steg`} · ca. ${minutes(totalS)} min video**${accessText ? `\n\n${accessText}` : ''}\n\nStatus: ${product.status}. Dette er produktnoden: metadata.product styrer tilgang, kort og nettbutikk.`,
+    info: `**${LIBRARY ? `Videosamling · ${videoCount()} videoer${total > videoCount() ? ` og ${total - videoCount()} titler uten video` : ''}` : `Kurs · ${total} steg`} · ca. ${minutes(totalS)} min video**${accessText ? `\n\n${accessText}` : ''}\n\nStatus: ${product.status}. Dette er produktnoden: metadata.product styrer tilgang, kort og nettbutikk.`,
     metadata: { product },
   }]
   const edges = []
@@ -555,10 +557,13 @@ async function saveGraph() {
   }
   m.lessons.forEach((lesson, i) => {
     const order = i + 1
-    const nid = `l${String(order).padStart(2, '0')}-${slugify(lesson.title)}`
+    // node_id keeps the id a step already has when a step is inserted before it (Bikkjekaldt draft, 2026-11-29).
+    const nid = lesson.node_id || `l${String(order).padStart(2, '0')}-${slugify(lesson.title)}`
     const stepLabel = `${stepWord} ${order} av ${total} – ${lesson.title}`
     const base = { id: nid, label: stepLabel, visible: true, bibl: [], position: { x: 0, y: order * 120 } }
-    const lessonMeta = { lesson_id: lesson.lesson_id, order, type: lesson.type }
+    // A lesson that was a draft in Kajabi is moved too (architect decision 2026-11-29); the flag says so,
+    // and is absent on every other lesson so their nodes stay what they were.
+    const lessonMeta = { lesson_id: lesson.lesson_id, order, type: lesson.type, ...(lesson.kajabi_status ? { kajabi_status: lesson.kajabi_status } : {}) }
     if (lesson.type === 'video') {
       const u = state.uploads[lesson.lesson_id]
       const sm = state.summaries[lesson.lesson_id]
@@ -600,8 +605,9 @@ async function saveGraph() {
   // A course that already has a graph is updated node by node (architect decision 2026-11-18):
   // only the nodes whose generated content changed are written, and a node somebody has edited
   // since this routine last wrote it is left alone and reported. Nothing else in the graph —
-  // other nodes, edges, order — is touched.
-  if (state.graphId) return updateGraph(id, nodes)
+  // other nodes, edges, order — is touched. Except (architect decision 2026-11-29, drafts move too):
+  // a step the graph lacks is added, with its next-edges, and the old next-edge it now sits in is removed.
+  if (state.graphId) return updateGraph(id, nodes, edges)
   const body = {
     id, override: false, world: m.world,
     graphData: { metadata: { title: m.title, description: (about && about.tagline) || `${LIBRARY ? 'Hjelpevideoer' : 'Kurs'} i ${m.source.product} (${m.source.module}).`, metaArea: m.metaArea, createdBy: actor, version: 0 }, nodes, edges },
@@ -620,7 +626,9 @@ async function saveGraph() {
 // What this routine owns in a node: label, type, info, path and the metadata keys it writes.
 // Keys somebody else added to metadata are not compared and are kept on a write.
 const canonical = (v) => Array.isArray(v) ? v.map(canonical)
-  : (v && typeof v === 'object') ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, canonical(v[k])])) : v
+  : (v && typeof v === 'object') ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined && v[k] !== null).map((k) => [k, canonical(v[k])])) : v
+// A null is dropped too: the graph store leaves a null field out when it saves (seen 2026-11-29 on
+// pdf: null and source.category_id: null), so a null and a missing field are the same node.
 // transcript.replacements only counts the entries in the word file; a new entry is not a change
 // to the node, so it is left out of the comparison.
 function owned(node, generated) {
@@ -638,7 +646,7 @@ function differing(node, generated) {
   return Object.keys(b).filter((k) => JSON.stringify(canonical(a[k])) !== JSON.stringify(canonical(b[k])))
 }
 
-async function updateGraph(id, nodes) {
+async function updateGraph(id, nodes, edges = []) {
   const r = await fetch(`${KG}/getknowgraph?id=${id}`, { headers: { 'X-API-Token': token } })
   const live = await r.json().catch(() => ({}))
   if (!r.ok || !Array.isArray(live.nodes)) throw new Error(`reading the course graph ${id} failed (${r.status}): ${live.error || 'no nodes'}`)
@@ -672,6 +680,7 @@ async function updateGraph(id, nodes) {
     save()
     out.updated.push(g.id)
   }
+  if (out.missing.length) version = await addMissing(id, nodes, edges, live, out.missing, version)
   if (!DRY) save()
   log(`course graph ${id}${DRY ? ' (dry run, nothing written)' : ''}: ${out.updated.length} ${DRY ? 'would be updated' : 'updated'}, ${out.unchanged.length} unchanged, version ${version}`)
   for (const n of out.updated) log(`  ${DRY ? 'would update' : 'updated'}: ${n} (${why[n]})`)
@@ -679,6 +688,40 @@ async function updateGraph(id, nodes) {
   for (const n of out.unknown) log(`  LEFT ALONE, differs and the routine has no record of what it wrote: ${n} (${why[n]})`)
   for (const n of out.missing) log(`  NOT ADDED, the graph has no such node: ${n}`)
   return id
+}
+
+// Adds the steps the graph lacks (a Kajabi draft moved later), each with its next-edges. An old
+// next-edge from a node that now points to a new step is removed, so the chain stays one line.
+async function addMissing(id, nodes, edges, live, missing, version) {
+  const miss = new Set(missing)
+  const liveEdges = live.edges || []
+  const has = (e) => liveEdges.some((x) => x.source === e.source && x.target === e.target)
+  const post = async (path, body) => {
+    const r = await fetch(`${KG}/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-API-Token': token }, body: JSON.stringify({ graphId: id, ...body, expectedVersion: version }) })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok) { save(); throw new Error(`${path} failed (${r.status}): ${j.error || JSON.stringify(j).slice(0, 200)}`) }
+    if (j.newVersion) version = j.newVersion
+    return j
+  }
+  const newEdges = edges.filter((e) => (miss.has(e.source) || miss.has(e.target)) && !has(e))
+  const stale = liveEdges.filter((x) => x.type === 'next' && newEdges.some((e) => e.source === x.source) && !edges.some((e) => e.source === x.source && e.target === x.target))
+  if (DRY) {
+    for (const n of missing) log(`  would add: ${n}`)
+    for (const e of newEdges) log(`  would add edge: ${e.source} -> ${e.target}`)
+    for (const e of stale) log(`  would remove edge: ${e.source} -> ${e.target}`)
+    missing.length = 0
+    return version
+  }
+  for (const n of nodes.filter((g) => miss.has(g.id))) {
+    await post('addNode', { node: n })
+    state.written[n.id] = fingerprint(n, n)
+    save()
+    log(`  added: ${n.id}`)
+  }
+  for (const e of stale) { await post('removeEdge', { source: e.source, target: e.target }); log(`  removed edge: ${e.source} -> ${e.target}`) }
+  for (const e of newEdges) { await post('addEdge', { edge: e }); log(`  added edge: ${e.source} -> ${e.target}`) }
+  missing.length = 0
+  return version
 }
 
 // The album belongs to the World's founder (it shows under her «Mine album»); the audit log keeps

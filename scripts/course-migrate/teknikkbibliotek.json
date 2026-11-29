@@ -1,0 +1,371 @@
+{
+  "world": "sodesign.no",
+  "slug": "teknikkbibliotek",
+  "title": "Teknikkbibliotek",
+  "album": "Teknikkbibliotek",
+  "folder": "kurs/teknikkbibliotek",
+  "metaArea": "#STRIKKESKOLEN #TEKNIKKBIBLIOTEK",
+  "glossary": "strikking",
+  "language": "no",
+  "product": {
+    "kind": "library",
+    "status": "draft",
+    "access": {
+      "type": "membership",
+      "ref": "den-lille-strikkeskolen"
+    },
+    "category": [
+      "Teknikk"
+    ],
+    "level": null
+  },
+  "source": {
+    "system": "kajabi",
+    "product_id": 503165,
+    "product": "Den lille strikkeskolen",
+    "module": "Teknikkbibliotek",
+    "category_id": 2152623642
+  },
+  "videoDir": "/Volumes/T7/Kajabi/video/den-lille-strikkeskolen/teknikkbibliotek/Komprimert",
+  "lessons": [
+    {
+      "lesson_id": 2155796747,
+      "title": "Glattstrikk frem og tilbake",
+      "type": "video",
+      "file": "2155796747-glattstrikk-frem-og-tilbake.mp4"
+    },
+    {
+      "lesson_id": 2155846699,
+      "title": "Kantmasker",
+      "type": "video",
+      "file": "2155846699-kantmasker.mp4"
+    },
+    {
+      "lesson_id": 2156197604,
+      "title": "Strikke rundt på strømpepinner",
+      "type": "video",
+      "file": "2156197604-strikke-rundt-pa-strompepinner.mp4"
+    },
+    {
+      "lesson_id": 2155806433,
+      "title": "Magic loop",
+      "type": "video",
+      "file": "2155806433-magic-loop.mp4"
+    },
+    {
+      "lesson_id": 2156197557,
+      "title": "Strikke frem og tilbake på rundpinne",
+      "type": "video",
+      "file": "2156197557-strikke-frem-og-tilbake-pa-rundpinne.mp4"
+    },
+    {
+      "lesson_id": 2156223641,
+      "title": "Strikke rundt på rundpinne",
+      "type": "video",
+      "file": "2156223641-strikke-rundt-pa-rundpinne.mp4"
+    },
+    {
+      "lesson_id": 2156180553,
+      "title": "Strikke frem og tilbake på strømpepinner",
+      "type": "video",
+      "file": "2156180553-strikke-frem-og-tilbake-pa-strompepinner.mp4"
+    },
+    {
+      "lesson_id": 2156197968,
+      "title": "Strikke rundt på Crazy trio",
+      "type": "video",
+      "file": "2156197968-strikke-rundt-pa-crazy-trio.mp4"
+    },
+    {
+      "lesson_id": 2155427998,
+      "title": "2 rett sammen",
+      "type": "video",
+      "file": "2155427998-2-rett-sammen.mp4"
+    },
+    {
+      "lesson_id": 2155427999,
+      "title": "2 vrang sammen",
+      "type": "video",
+      "file": "2155427999-2-vrang-sammen.mp4"
+    },
+    {
+      "lesson_id": 2165250243,
+      "title": "Sy sammen med enkel søm",
+      "type": "video",
+      "file": "2165250243-sy-sammen-med-enkel-som.mp4"
+    },
+    {
+      "lesson_id": 2155427985,
+      "title": "Vrange masker",
+      "type": "video",
+      "file": "2155427985-vrange-masker.mp4"
+    },
+    {
+      "lesson_id": 2155427984,
+      "title": "Rette masker",
+      "type": "video",
+      "file": "2155427984-rette-masker.mp4"
+    },
+    {
+      "lesson_id": 2155427981,
+      "title": "Legg opp",
+      "type": "video",
+      "file": "2155427981-legg-opp.mp4"
+    },
+    {
+      "lesson_id": 2155796546,
+      "title": "Gjenkjenne rette masker",
+      "type": "video",
+      "file": "2155796546-gjenkjenne-rette-masker.mp4"
+    },
+    {
+      "lesson_id": 2155796551,
+      "title": "Gjenkjenne vrange masker",
+      "type": "video",
+      "file": "2155796551-gjenkjenne-vrange-masker.mp4"
+    },
+    {
+      "lesson_id": 2156198186,
+      "title": "Legge opp masker på strømpepinner",
+      "type": "video",
+      "file": "2156198186-legge-opp-masker-pa-strompepinner.mp4"
+    },
+    {
+      "lesson_id": 2159244922,
+      "title": "Hvordan måle strikkefasthet (i bredden)",
+      "type": "video",
+      "file": "2159244922-hvordan-male-strikkefasthet-i-bredden.mp4"
+    },
+    {
+      "lesson_id": 2159245337,
+      "title": "Hvordan måle strikkefastheten (i høyden)",
+      "type": "video",
+      "file": "2159245337-hvordan-male-strikkefastheten-i-hoyden.mp4"
+    },
+    {
+      "lesson_id": 2166696817,
+      "title": "Vridd vrang",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2166696828,
+      "title": "Vridd rett",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2166696832,
+      "title": "Fell av",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2166696845,
+      "title": "Gammel norsk/elastisk opplegg",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2166696866,
+      "title": "Italiensk opplegg",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2166696887,
+      "title": "2 vridd rett sammen",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2166696906,
+      "title": "Fell av med løs avfellingskant",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2166696917,
+      "title": "Kast",
+      "type": "video",
+      "file": "2166696917-kast.mp4"
+    },
+    {
+      "lesson_id": 2166696992,
+      "title": "Øk masker ved å plukke opp tråden mellom maskene",
+      "type": "video",
+      "file": "2166696992-ok-masker-ved-a-plukke-opp-traden-mellom-maskene.mp4"
+    },
+    {
+      "lesson_id": 2166697020,
+      "title": "Mønsterstrikk med 2 farger",
+      "type": "video",
+      "file": "2166697020-monsterstrikk-med-2-farger.mp4"
+    },
+    {
+      "lesson_id": 2166697037,
+      "title": "Fest tråder",
+      "type": "video",
+      "file": "2166697037-fest-trader.mp4"
+    },
+    {
+      "lesson_id": 2166697042,
+      "title": "Vrangbord 1 rett og 1 vrang",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2166697068,
+      "title": "Vrangbord 2 rett 2 vrang",
+      "type": "video",
+      "file": "2166697068-vrangbord-2-rett-2-vrang.mp4"
+    },
+    {
+      "lesson_id": 2166697214,
+      "title": "Legge opp på Crazy trio",
+      "type": "text",
+      "info": "_Kladd i Kajabi, uten video og uten tekst._",
+      "kajabi_status": "draft"
+    },
+    {
+      "lesson_id": 2166715983,
+      "title": "Felle av masker midt i arbeidet",
+      "type": "video",
+      "file": "2166715983-felle-av-masker-midt-i-arbeidet.mp4"
+    },
+    {
+      "lesson_id": 2166716132,
+      "title": "Legge opp nye masker over avfelte masker",
+      "type": "video",
+      "file": "2166716132-legge-opp-nye-masker-over-avfelte-masker.mp4"
+    },
+    {
+      "lesson_id": 2166757461,
+      "title": "Tvinn tråden på baksiden",
+      "type": "video",
+      "file": "2166757461-tvinn-traden-pa-baksiden.mp4"
+    },
+    {
+      "lesson_id": 2166762420,
+      "title": "Damp strikking",
+      "type": "video",
+      "file": "2166762420-damp-strikking.mp4"
+    },
+    {
+      "lesson_id": 2166762680,
+      "title": "Fell masker i hver side",
+      "type": "video",
+      "file": "2166762680-fell-masker-i-hver-side.mp4"
+    },
+    {
+      "lesson_id": 2166785980,
+      "title": "Del arbeidet i to deler",
+      "type": "video",
+      "file": "2166785980-del-arbeidet-i-to-deler.mp4"
+    },
+    {
+      "lesson_id": 2166786149,
+      "title": "Del arbeidet",
+      "type": "video",
+      "file": "2166786149-del-arbeidet.mp4"
+    },
+    {
+      "lesson_id": 2166786173,
+      "title": "Strikk opp masker",
+      "type": "video",
+      "file": "2166786173-strikk-opp-masker.mp4"
+    },
+    {
+      "lesson_id": 2166786405,
+      "title": "Fell av med rette og vrange masker",
+      "type": "video",
+      "file": "2166786405-fell-av-med-rette-og-vrange-masker.mp4"
+    },
+    {
+      "lesson_id": 2182268973,
+      "title": "Mønsterstrikk med 3 farger",
+      "type": "video",
+      "file": "2182268973-monsterstrikk-med-3-farger.mp4"
+    },
+    {
+      "lesson_id": 2182933724,
+      "title": "Forkortede pinner/German short rows",
+      "type": "video",
+      "file": "2182933724-forkortede-pinner-german-short-rows.mp4"
+    },
+    {
+      "lesson_id": 2182934204,
+      "title": "Strikke snor",
+      "type": "video",
+      "file": "2182934204-strikke-snor.mp4"
+    },
+    {
+      "lesson_id": 2182995640,
+      "title": "Løft løft strikk (lls)",
+      "type": "video",
+      "file": "2182995640-loft-loft-strikk-lls.mp4"
+    },
+    {
+      "lesson_id": 2190190868,
+      "title": "Strikk opp masker (Hals, Sval sommersinglet)",
+      "type": "video",
+      "file": "2190190868-strikk-opp-masker-hals-sval-sommersinglet.mp4"
+    },
+    {
+      "lesson_id": 2190190986,
+      "title": "I-cord kant (hals, Sval sommersinglet)",
+      "type": "video",
+      "file": "2190190986-i-cord-kant-hals-sval-sommersinglet.mp4"
+    },
+    {
+      "lesson_id": 2190191019,
+      "title": "Mask sammen (flette, Sval sommersinglet)",
+      "type": "video",
+      "file": "2190191019-mask-sammen-flette-sval-sommersinglet.mp4"
+    },
+    {
+      "lesson_id": 2190207053,
+      "title": "I-cord kant",
+      "type": "video",
+      "file": "2190207053-i-cord-kant.mp4"
+    },
+    {
+      "lesson_id": 2190207135,
+      "title": "Legg opp 4 masker for å starte I-cord kant",
+      "type": "video",
+      "file": "2190207135-legg-opp-4-masker-for-a-starte-i-cord-kant.mp4"
+    },
+    {
+      "lesson_id": 2190207198,
+      "title": "Fell av masker på slutten av I-cord kant",
+      "type": "video",
+      "file": "2190207198-fell-av-masker-pa-slutten-av-i-cord-kant.mp4"
+    },
+    {
+      "lesson_id": 2190207232,
+      "title": "Sy sammen I-cord kant",
+      "type": "video",
+      "file": "2190207232-sy-sammen-i-cord-kant.mp4"
+    },
+    {
+      "lesson_id": 2190207583,
+      "title": "Maske sammen",
+      "type": "video",
+      "file": "2190207583-maske-sammen.mp4"
+    },
+    {
+      "lesson_id": 2190208147,
+      "title": "Strikk en enkel flette",
+      "type": "video",
+      "file": "2190208147-strikk-en-enkel-flette.mp4"
+    }
+  ]
+}
