@@ -1,0 +1,174 @@
+{
+ "world": "sodesign.no",
+ "slug": "tema",
+ "title": "Tema",
+ "album": "Tema",
+ "folder": "kurs/tema",
+ "metaArea": "#STRIKKESKOLEN #TEMA",
+ "glossary": "strikking",
+ "language": "no",
+ "product": {
+  "kind": "library",
+  "status": "draft",
+  "access": {
+   "type": "membership",
+   "ref": "den-lille-strikkeskolen"
+  },
+  "category": [
+   "Månedens tema"
+  ],
+  "level": null
+ },
+ "source": {
+  "system": "kajabi",
+  "product_id": 503165,
+  "product": "Den lille strikkeskolen",
+  "module": "Tema",
+  "category_id": 2149704815
+ },
+ "videoDir": "/Volumes/T7/Kajabi/video/den-lille-strikkeskolen/tema/Komprimert",
+ "lessons": [
+  {
+   "lesson_id": 2157038552,
+   "title": "Toving – Månedens temahefte",
+   "type": "text",
+   "info": "Her finner du hefte med litt generell informasjon om toving og hvordan du gjør det på forskjellige måter :)",
+   "category_id": 2150128579,
+   "pdf": "Toving_av_strikk.pdf",
+   "pdfLabel": "Last ned temaheftet: Toving av strikk (PDF)"
+  },
+  {
+   "lesson_id": 2157038617,
+   "title": "Toving – Oppskrifter og kurs",
+   "type": "text",
+   "info": "Månedens tema for april 2022 er toving. Inne i skolen finner du både kurs og oppskrifter på toving. Det er ikke meningen du skal strikke ALT det som ligger her, selv om du selvsagt kan gjøre det om du vil. Men velg deg ut det du føler deg inspirert til å lage, og kos deg masse! Her finner du link til tovede prosjekter:\n\n**KURS**\n\n- [Vintervottene](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/3232742)\n- [Basic sitteunderlag](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149909061)\n- [Bikkjekaldt - sett med pannebånd og hals](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149909064)\n\n**OPPSKRIFTER**\n\nHer under finner du oppskrift på Tovede tøfler og Fjellsitteunderlaget.",
+   "category_id": 2150128579,
+   "pdf": "Fjell-sitteunderlag.pdf",
+   "pdfLabel": "Last ned: Fjell-sitteunderlag (PDF)",
+   "extraPdfs": [
+    {
+     "file": "Basic_tovalabber.pdf",
+     "label": "Last ned: Basic tovalabber (PDF)"
+    }
+   ]
+  },
+  {
+   "lesson_id": 2157102052,
+   "title": "Toving – Månedens live-sending opptak",
+   "type": "video",
+   "file": "2157102052-toving-manedens-live-sending-opptak.mp4",
+   "info": "Her finner du månedens live-sending for april. Her snakker vi litt om toving, og vi tar også en liten tur gjennom skolen for å bli bedre kjent. Vi snakker også litt om garn, og beregning av garnmengde :)",
+   "category_id": 2150128579
+  },
+  {
+   "lesson_id": 2157676370,
+   "title": "Små omkretser – Månedens temahefte",
+   "type": "text",
+   "info": "Her finner dere temaheftet for å strikke rundt med små omkretser.\n\n{{img:2157676370-smaa-omkretser.jpg}}",
+   "category_id": 2150295168,
+   "images": [
+    "2157676370-smaa-omkretser.jpg"
+   ],
+   "pdf": "Strikke_rundt_med_sma_omkretser.pdf",
+   "pdfLabel": "Last ned temaheftet: Strikke rundt med små omkretser (PDF)"
+  },
+  {
+   "lesson_id": 2157676423,
+   "title": "Små omkretser – Oppskrifter og kurs",
+   "type": "text",
+   "info": "I månedens tema lærer vi mer om hvordan vi kan strikke små omkretser rundt. Nytt for denne måneden er oppskrift og strikkekurs på Partyslipset. Et slips som strikkes rundt fra den smaleste delen mot spissen.\n\nHer finner dere oppskrift på Partyslipset:\n\n- [Partyslipset](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2150264245/posts/2157561322)\n\nEllers kan du overføre disse teknikkene til bruk av alt hvor du strikker rundt med små omkretser. F.eks votter, sokker eller ermer på en genser.\n\nHer finner du Partyslipset strikkekurs:\n\n- [Partyslipset strikkekurs](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2150258185)\n\n**HJELPEVIDEOER:**\n\n- [Magic loop](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149704576/posts/2155806433)\n- [Legge opp masker på strømpepinner](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149704576/posts/2156198186)\n- [Strikke rundt på strømpepinner](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149704576/posts/2156197604)\n- [Strikke rundt på Crazy trio](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149704576/posts/2156197968)\n\n**PINNETYPER:**\n\n- [Strømpepinner](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149704569/posts/2155428062)\n- [Crazy trio](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149704569/posts/2155428081)",
+   "category_id": 2150295168
+  },
+  {
+   "lesson_id": 2157773641,
+   "title": "Små omkretser – Månedens live",
+   "type": "video",
+   "file": "2157773641-sma-omkretser-manedens-live.mp4",
+   "info": "Her finner dere opptak av månedens live-sending. Varighet ca 30 min. Jeg snakker om de forskjellige måtene å strikke små omkretser rundt, og presenterer de nye designene som ligger inne i strikkeskolen. Så snakker vi også litt om dette med motivasjon og frustrasjon når man skal lære noe nytt :)",
+   "category_id": 2150295168
+  },
+  {
+   "lesson_id": 2158452704,
+   "title": "Sokkestrikk – Månedens temahefte",
+   "type": "text",
+   "info": "Her finner du månedens temahefte for juni.",
+   "category_id": 2150491007,
+   "pdf": "Manedens_tema_juni_2022.pdf",
+   "pdfLabel": "Last ned temaheftet: Sokkestrikk, juni 2022 (PDF)"
+  },
+  {
+   "lesson_id": 2158452753,
+   "title": "Sokkestrikk – Oppskrifter og kurs",
+   "type": "text",
+   "info": "Her finner vi oppskrift på Basic sokker i alt av størrelser, fra skostørrelse 22 - 47.\n\nOppskriften finner du både under oppskriftsfanen, men også som en del av kurset.\n\n- [Basic sokker oppskrift](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2150264245/posts/2158452714)\n- [Basic sokker strikkekurs](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2150456738)",
+   "category_id": 2150491007
+  },
+  {
+   "lesson_id": 2158508791,
+   "title": "Sokkestrikk – Månedens live",
+   "type": "video",
+   "file": "2158508791-sokkestrikk-manedens-live.mp4",
+   "info": "Her finner du opptak av månedens live fra 2. juni 2022. Her snakker vi litt om sokkestrikk som er månedens tema. Vi er også innom garninformasjonen du finner på lappen på et garnnøste.",
+   "category_id": 2150491007
+  },
+  {
+   "lesson_id": 2158851345,
+   "title": "Hullstrikk – Månedens temahefte",
+   "type": "text",
+   "info": "Her er månedens temahefte for juli 2022. Her kan du lese mer om hva hullstrikk er.",
+   "category_id": 2150598267,
+   "pdf": "Manedens_tema_juli_2022.pdf",
+   "pdfLabel": "Last ned temaheftet: Hullstrikk, juli 2022 (PDF)"
+  },
+  {
+   "lesson_id": 2159138305,
+   "title": "Hullstrikk – Oppskrifter og kurs",
+   "type": "text",
+   "info": "Her finner du link til alle oppskrifter og kurs som er relatert til månedens tema:\n\n**KURS:**\n\n- [Lille hjertelapp strikketrening](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2150597895)\n- [Lett bris strikkekurs](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/3230706)\n\n**OPPSKRIFTER:**\n\n- [Lett bris](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2150264234/posts/2159138321)",
+   "category_id": 2150598267
+  },
+  {
+   "lesson_id": 2159216343,
+   "title": "Strikkefasthet – Månedens temahefte",
+   "type": "text",
+   "info": "Her finner du månedens temahefte om strikkefasthet. Kos deg med lesingen :)",
+   "category_id": 2150697526,
+   "pdf": "Manedens_tema_august_2022.pdf",
+   "pdfLabel": "Last ned temaheftet: Strikkefasthet, august 2022 (PDF)"
+  },
+  {
+   "lesson_id": 2159216564,
+   "title": "Strikkefasthet – Strikkefasthet challenge!",
+   "type": "text",
+   "info": "**Strikkefasthet challenge!**\n\nDette er en superenkel og kjapp challenge som du gjør unna på få minutter. Målet er bli enda mer kjent med egen strikkefasthet. Bli med!\n\nAlle som deltar er med i trekningen av en premie <3\n\nFrist for å delta er 31. august 2022\n\n_Utfordringen var et skjema i Kajabi. Fristen er ute, og skjemaet er ikke flyttet._",
+   "category_id": 2150697526
+  },
+  {
+   "lesson_id": 2159218268,
+   "title": "Strikkefasthet – Videoer",
+   "type": "text",
+   "info": "**STRIKKEFASTHET I BREDDEN:**\n\nDenne videoen viser hvordan du måler strikkefasthet i bredden. Strikkefastheten i bredden er den viktigste du må forholde deg til:\n\n- [Hvordan måle strikkefasthet i bredden](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149704576/posts/2159244922)\n\n**STRIKKEFASTHET I HØYDEN:**\n\nDenne videoen viser hvordan du måler strikkefasthet i høyden. Strikkefastheten i høyden er ofte ikke nevnt i en strikkeoppskrift, og da er den heller ikke så viktig for deg å forholde seg til:\n\n- [Hvordan måle strikkefasthet i høyden](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149704576/posts/2159245337)",
+   "category_id": 2150697526
+  },
+  {
+   "lesson_id": 2160396209,
+   "title": "Strikkefasthet – Månedens live",
+   "type": "video",
+   "file": "2160396209-strikkefasthet-manedens-live.mp4",
+   "info": "Her er opptak av månedens live fra august.\n\nOppsummering:\n\n- Hvordan strikker man et kast.\n- Hva er strikkefasthet og hvorfor er det så viktig\n- Hvordan måle og tilpasse strikkefasthet\n- Strikkefasthet-challenge\n- Nytt for september",
+   "category_id": 2150697526
+  },
+  {
+   "lesson_id": 2162502267,
+   "title": "Julegavestrikk – Last ned hefte",
+   "type": "text",
+   "info": "{{img:2162502267-julegavestrikk.png}}\n\nHer finner du et hefte med tips til enkle, hjemmestrikkede julegaver.\n\nHeftet inneholder oppskrifter på 4 enkle plagg hvor du gjerne kan bruke restegarn.",
+   "category_id": 2151547208,
+   "images": [
+    "2162502267-julegavestrikk.png"
+   ],
+   "pdf": "Enkle_hjemmestrikkede_julegaver.pdf",
+   "pdfLabel": "Last ned heftet: Enkle hjemmestrikkede julegaver (PDF)"
+  }
+ ]
+}

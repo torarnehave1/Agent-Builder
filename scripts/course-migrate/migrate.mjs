@@ -87,6 +87,37 @@ state.course = state.course || {}
 state.files = state.files || {}
 state.compressed = state.compressed || {}
 const save = () => fs.writeFileSync(statePath, JSON.stringify(state, null, 2))
+
+// Links to the old Kajabi member site (Tema, 2026-11-30; architect decision A): a markdown link to a
+// Kajabi category or post points at the graph that course was moved to, found through the other
+// manifests and their state; a link to something not moved yet is left as its plain text. Looked up
+// on every run, so a later run links what has been moved since.
+const KAJABI_LINK = /\[([^\]]+)\]\(https:\/\/www\.stineoksvolddesign\.no\/products\/[^/]+\/categories\/(\d+)(?:\/posts\/(\d+))?\)/g
+let movedIndex = null
+function movedGraphs() {
+  if (movedIndex) return movedIndex
+  movedIndex = { posts: {}, cats: {} }
+  for (const f of fs.readdirSync(here).filter((x) => x.endsWith('.json'))) {
+    const sp = path.join(here, 'state', f)
+    if (!fs.existsSync(sp)) continue
+    const g = JSON.parse(fs.readFileSync(sp, 'utf8')).graphId
+    if (!g) continue
+    const mm = JSON.parse(fs.readFileSync(path.join(here, f), 'utf8'))
+    if (mm.source && mm.source.category_id) movedIndex.cats[mm.source.category_id] = g
+    for (const l of mm.lessons || []) {
+      movedIndex.posts[l.lesson_id] = g
+      if (l.category_id && !movedIndex.cats[l.category_id]) movedIndex.cats[l.category_id] = g
+    }
+  }
+  return movedIndex
+}
+function resolveKajabiLinks(text) {
+  return text.replace(KAJABI_LINK, (all, label, cat, post) => {
+    const idx = movedGraphs()
+    const g = post ? idx.posts[post] : idx.cats[cat]
+    return g ? `[${label}](https://editor.${m.world}/view?graphId=${g})` : label
+  })
+}
 const log = (...a) => console.log(`[${m.slug}]`, ...a)
 
 // A run makes thousands of calls over hours; one dropped connection used to end it (Duppedress,
@@ -606,7 +637,10 @@ async function saveGraph() {
       // Velkommen video). Only such a lesson gets the link and the pdf metadata, so the video nodes
       // of every other course stay byte-for-byte what they were.
       const vp = (lesson.pdf || (lesson.extraPdfs || []).length) ? pdfParts(lesson) : null
-      nodes.push({ ...base, type: STEP_TYPE || 'realtime-video', path: urls[lesson.lesson_id], info: vp ? vp.note.trim() : '', metadata: { lesson: { ...lessonMeta, key: u.key, sha256: u.sha256, bytes: u.bytes, duration_s: u.duration_s, ...(vp ? vp.meta : {}) } } })
+      // The Kajabi text under a video (Tema live recordings, 2026-11-30) goes above the PDF link; no
+      // earlier manifest has `info` on a video lesson, so their nodes stay what they were.
+      const vinfo = `${resolveKajabiLinks(lesson.info || '')}${vp ? vp.note : ''}`.trim()
+      nodes.push({ ...base, type: STEP_TYPE || 'realtime-video', path: urls[lesson.lesson_id], info: vinfo, metadata: { lesson: { ...lessonMeta, key: u.key, sha256: u.sha256, bytes: u.bytes, duration_s: u.duration_s, ...(vp ? vp.meta : {}) } } })
       const t = state.transcripts[lesson.lesson_id]
       if (t) {
         const tid = `${nid}-transkripsjon`
@@ -622,7 +656,7 @@ async function saveGraph() {
       }
     } else {
       const p = pdfParts(lesson)
-      const text = (lesson.info || '').replace(/\{\{img:([^}]+)\}\}/g, (all, f) => pdfUrls[`${lesson.lesson_id}:img:${f}`] ? `![](${pdfUrls[`${lesson.lesson_id}:img:${f}`]})` : '')
+      const text = resolveKajabiLinks(lesson.info || '').replace(/\{\{img:([^}]+)\}\}/g, (all, f) => pdfUrls[`${lesson.lesson_id}:img:${f}`] ? `![](${pdfUrls[`${lesson.lesson_id}:img:${f}`]})` : '')
       nodes.push({ ...base, type: STEP_TYPE || 'fulltext', info: `${text}${p.note}`, metadata: { lesson: { ...lessonMeta, ...p.meta } } })
     }
     edges.push({ source: prev, target: nid, type: 'next', label: 'next' })
