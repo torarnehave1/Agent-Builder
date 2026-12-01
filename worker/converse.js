@@ -158,6 +158,36 @@ async function recordUsage(env, userId, sessionId, model, usage) {
   } catch (e) { console.error('[converse] usage not stored', e) }
   return cost
 }
+// Access grants (vegr.ai Access panel, slice 2, 2026-12-01). user-keys-worker owns the grants, the on/off
+// switch and the assigned keys; it answers over the binding only (GET /access/check). Provider names are
+// user-keys-worker's: Gemini is 'google'.
+const PROVIDER_OF_PREFIX = [['openai/', 'openai'], ['grok/', 'grok'], ['gemini/', 'google'], ['kimi/', 'kimi']]
+const providerOfModel = (model) => (PROVIDER_OF_PREFIX.find(([p]) => String(model).startsWith(p)) || [null, 'anthropic'])[1]
+const PROVIDER_LABEL = { anthropic: 'Claude (Anthropic)', openai: 'GPT (OpenAI)', grok: 'Grok', google: 'Gemini', kimi: 'Kimi' }
+const MODEL_LIKE = { anthropic: 'claude-%', openai: 'openai/%', grok: 'grok/%', google: 'gemini/%', kimi: 'kimi/%' }
+
+/** The user's grant for a provider, or null when the check could not be made (then nothing changes). */
+async function checkProviderAccess(env, userId, provider) {
+  if (!env.USER_KEYS_WORKER) return null
+  try {
+    const r = await env.USER_KEYS_WORKER.fetch(
+      `https://user-keys-worker/access/check?userId=${encodeURIComponent(userId)}&provider=${provider}`,
+    )
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    return await r.json()
+  } catch (e) {
+    console.error('[converse] access check failed — continuing as before the check existed', e?.message || e)
+    return null
+  }
+}
+
+async function spentTodayOn(env, userId, provider) {
+  await ensureUsageTable(env.DB)
+  const r = await env.DB.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM converse_usage WHERE user_id = ? AND day = ? AND model LIKE ?')
+    .bind(userId, new Date().toISOString().slice(0, 10), MODEL_LIKE[provider] || '%').first()
+  return r?.usd || 0
+}
+
 async function spentToday(env, userId) {
   await ensureUsageTable(env.DB)
   const r = await env.DB.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM converse_usage WHERE user_id = ? AND day = ?')
@@ -455,8 +485,28 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
   if (route) console.log(`[converse] route: ${model} (${route.tier}, ${route.via}: ${route.reason})`)
   if (!compat && !env.ANTHROPIC_API_KEY) return json({ error: 'ANTHROPIC_API_KEY is not configured.' }, 500)
 
-  const limit = auth.role === 'Superadmin' ? DAILY_LIMIT_SUPERADMIN_USD : DAILY_LIMIT_USD
-  const spent = await spentToday(env, auth.userId).catch(() => 0)
+  // With the access check ON (switched in the Access panel), a user without a grant for this model's
+  // provider is refused, the grant's daily limit counts spend on that provider only, and a key the
+  // Superadmin assigned pays for Claude. With it OFF, everything is as before.
+  const provider = providerOfModel(model)
+  const access = await checkProviderAccess(env, auth.userId, provider)
+  const gated = Boolean(access?.enforced)
+  if (gated && !access.granted) {
+    return json({
+      error: `Du har ikke tilgang til ${PROVIDER_LABEL[provider]} ennå. Be administrator om tilgang.`,
+      code: 'no_access', provider,
+    }, 403)
+  }
+  if (gated && access.keyMissing) {
+    return json({
+      error: `Tilgangen din til ${PROVIDER_LABEL[provider]} skal betales med en egen nøkkel, men nøkkelen mangler. Be administrator legge den inn.`,
+      code: 'key_missing', provider,
+    }, 403)
+  }
+  const claudeKey = gated && provider === 'anthropic' && access.apiKey ? access.apiKey : env.ANTHROPIC_API_KEY
+  const grantLimit = gated && access.dailyLimitUsd != null ? access.dailyLimitUsd : null
+  const limit = grantLimit != null ? grantLimit : auth.role === 'Superadmin' ? DAILY_LIMIT_SUPERADMIN_USD : DAILY_LIMIT_USD
+  const spent = await (grantLimit != null ? spentTodayOn(env, auth.userId, provider) : spentToday(env, auth.userId)).catch(() => 0)
   if (spent >= limit) {
     return json({
       error: `Daglig grense nådd: $${spent.toFixed(2)} brukt av $${limit.toFixed(2)} i dag (UTC). Prøv igjen i morgen, eller be administrator om høyere grense.`,
@@ -519,7 +569,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
       // Turns another model family made are read as text; Claude's own go back unchanged.
       const messages = migrateSearchBlocks(closeDanglingCalls(toClaudeMessages([...history, userTurn])))
 
-      const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY })
+      const client = new Anthropic({ apiKey: claudeKey })
       const today = new Date().toISOString().slice(0, 10)
       let stopReason = null
       let said = false

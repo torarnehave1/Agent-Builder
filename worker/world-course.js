@@ -402,7 +402,7 @@ export function summaryMarkdown(d) {
   ].join('\n').trim()
 }
 
-async function transcribeAudio({ audio, filename, language, glossary, userId }) {
+async function transcribeAudio({ audio, filename, language, glossary, userId, token }) {
   const fd = new FormData()
   fd.append('file', audio, filename || 'lyd.wav')
   fd.append('model', 'whisper-1')
@@ -411,7 +411,9 @@ async function transcribeAudio({ audio, filename, language, glossary, userId }) 
   const terms = (glossary && glossary.terms) || []
   if (terms.length) fd.append('prompt', terms.join(', '))
   if (userId) fd.append('userId', userId)
-  const r = await fetch(AUDIO, { method: 'POST', body: fd })
+  // openai-worker uses the person's own OpenAI key only when the login token says who they are
+  // (a bare userId is not trusted since 2026-11-30); without it the platform key is used.
+  const r = await fetch(AUDIO, { method: 'POST', body: fd, headers: token ? { 'X-API-Token': token } : undefined })
   const j = await r.json().catch(() => ({}))
   if (!r.ok || typeof j.text !== 'string') throw new Error(`transcription failed (${r.status}): ${j.error || 'unknown'}`)
   const segs = (j.segments || []).map((s) => ({ start: s.start, text: s.text }))
@@ -559,7 +561,7 @@ export async function courseOp(env, who, op, input = {}) {
         const n = byId(g0, input.lessonId)
         if (!n || n.metadata?.lesson?.type !== 'video') return fail(400, `no video step ${input.lessonId} in this course`)
         const glossary = byId(g0, 'produkt').metadata.product.glossary || {}
-        const t = await transcribeAudio({ audio: input.audio, filename: input.filename, language: input.language, glossary, userId: who.userId })
+        const t = await transcribeAudio({ audio: input.audio, filename: input.filename, language: input.language, glossary, userId: who.userId, token: who.token })
         const transcriptText = transcriptMarkdown(t.segments, glossary)
         let summary = null
         let summaryError = null
