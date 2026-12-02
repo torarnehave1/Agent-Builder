@@ -59,7 +59,7 @@ export function parseTier(text) {
  * Decide the model for this message. Never throws.
  * @returns {{ model, tier, reason, via: 'classifier'|'fallback'|'ceiling' }}
  */
-export async function routeModel(env, { userId, selected, requestText, hasActiveHtml }) {
+export async function routeModel(env, { userId, selected, requestText, hasActiveHtml, apiKey }) {
   const ceiling = selected || AUTO_MODEL
   if (/haiku/.test(ceiling)) return { model: ceiling, tier: 'simple', reason: 'Haiku chosen in settings', via: 'ceiling' }
   const request = cleanRequest(requestText)
@@ -70,7 +70,8 @@ export async function routeModel(env, { userId, selected, requestText, hasActive
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         userId,
-        apiKey: env.ANTHROPIC_API_KEY || undefined,
+        // vegr.ai /converse passes the user's own key (2026-12-02); /chat keeps the platform key.
+        apiKey: apiKey || env.ANTHROPIC_API_KEY || undefined,
         model: CLASSIFIER_MODEL,
         max_tokens: 100,
         temperature: 0,

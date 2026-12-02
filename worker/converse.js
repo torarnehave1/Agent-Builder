@@ -166,19 +166,19 @@ const providerOfModel = (model) => (PROVIDER_OF_PREFIX.find(([p]) => String(mode
 const PROVIDER_LABEL = { anthropic: 'Claude (Anthropic)', openai: 'GPT (OpenAI)', grok: 'Grok', google: 'Gemini', kimi: 'Kimi' }
 const MODEL_LIKE = { anthropic: 'claude-%', openai: 'openai/%', grok: 'grok/%', google: 'gemini/%', kimi: 'kimi/%' }
 
-/** The user's grant for a provider, or null when the check could not be made (then nothing changes). */
+/**
+ * May this user use this provider, and with which key? (user-keys-worker /access/check, binding only.)
+ * Since 2026-12-02 access follows the key: the user's own key or one a Superadmin gave them. The
+ * platform's keys never pay for this chat. Throws when the check cannot be made — the chat is then
+ * refused, never run on the platform's key.
+ */
 async function checkProviderAccess(env, userId, provider) {
-  if (!env.USER_KEYS_WORKER) return null
-  try {
-    const r = await env.USER_KEYS_WORKER.fetch(
-      `https://user-keys-worker/access/check?userId=${encodeURIComponent(userId)}&provider=${provider}`,
-    )
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
-    return await r.json()
-  } catch (e) {
-    console.error('[converse] access check failed — continuing as before the check existed', e?.message || e)
-    return null
-  }
+  if (!env.USER_KEYS_WORKER) throw new Error('USER_KEYS_WORKER binding is missing')
+  const r = await env.USER_KEYS_WORKER.fetch(
+    `https://user-keys-worker/access/check?userId=${encodeURIComponent(userId)}&provider=${provider}`,
+  )
+  if (!r.ok) throw new Error(`access check HTTP ${r.status}`)
+  return await r.json()
 }
 
 async function spentTodayOn(env, userId, provider) {
@@ -477,34 +477,38 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
   const userContent = typeof message === 'string' ? message.trim() : Array.isArray(message) ? message : null
   if (!userContent || (Array.isArray(userContent) && !userContent.length)) return json({ error: 'message is required' }, 400)
   const compat = isOpenAICompatibleModel(askedModel)
-  // 'auto' (or no model): the request decides — Haiku 5.5 for simple, Sonnet 5.5 for complex
-  // (model-router.js, the same classifier /chat uses). A model picked by name is used as picked.
-  const auto = !compat && (!askedModel || askedModel === 'auto')
-  const route = auto ? await routeModel(env, { userId: auth.userId, selected: 'auto', requestText: textOf(userContent) }) : null
-  const model = compat ? askedModel : route ? route.model : MODELS.has(askedModel) ? askedModel : CONVERSE_DEFAULT_MODEL
-  if (route) console.log(`[converse] route: ${model} (${route.tier}, ${route.via}: ${route.reason})`)
-  if (!compat && !env.ANTHROPIC_API_KEY) return json({ error: 'ANTHROPIC_API_KEY is not configured.' }, 500)
-
-  // With the access check ON (switched in the Access panel), a user without a grant for this model's
-  // provider is refused, the grant's daily limit counts spend on that provider only, and a key the
-  // Superadmin assigned pays for Claude. With it OFF, everything is as before.
-  const provider = providerOfModel(model)
-  const access = await checkProviderAccess(env, auth.userId, provider)
-  const gated = Boolean(access?.enforced)
-  if (gated && !access.granted) {
+  // Access follows the key (architect, 2026-12-02): the user's own key (My keys) or one a Superadmin
+  // gave them (Access). No key for the provider, no chat; the platform's keys never pay here.
+  const provider = compat ? providerOfModel(askedModel) : 'anthropic'
+  let access
+  try {
+    access = await checkProviderAccess(env, auth.userId, provider)
+  } catch (e) {
+    console.error('[converse] access check failed — refusing', e?.message || e)
+    return json({ error: 'Tilgangen kunne ikke sjekkes akkurat nå. Prøv igjen om litt.', code: 'access_check_failed' }, 503)
+  }
+  if (!access.granted) {
     return json({
-      error: `Du har ikke tilgang til ${PROVIDER_LABEL[provider]} ennå. Be administrator om tilgang.`,
-      code: 'no_access', provider,
+      error: provider === 'kimi'
+        ? 'Kimi har ingen egen nøkkel og er ikke tilgjengelig i chatten.'
+        : `Du har ingen nøkkel for ${PROVIDER_LABEL[provider]}. Lagre din egen nøkkel under Mine nøkler (vegr.ai/?view=keys), eller be administrator om en.`,
+      code: 'no_key', provider,
     }, 403)
   }
-  if (gated && access.keyMissing) {
+  if (provider === 'anthropic' && (access.keyMissing || !access.apiKey)) {
     return json({
-      error: `Tilgangen din til ${PROVIDER_LABEL[provider]} skal betales med en egen nøkkel, men nøkkelen mangler. Be administrator legge den inn.`,
+      error: `Nøkkelen din for ${PROVIDER_LABEL[provider]} kunne ikke leses. Lagre den på nytt under Mine nøkler.`,
       code: 'key_missing', provider,
     }, 403)
   }
-  const claudeKey = gated && provider === 'anthropic' && access.apiKey ? access.apiKey : env.ANTHROPIC_API_KEY
-  const grantLimit = gated && access.dailyLimitUsd != null ? access.dailyLimitUsd : null
+  const claudeKey = provider === 'anthropic' ? access.apiKey : null
+  // 'auto' (or no model): the request decides — Haiku 5.5 for simple, Sonnet 5.5 for complex
+  // (model-router.js, the same classifier /chat uses), paid with the user's key too.
+  const auto = !compat && (!askedModel || askedModel === 'auto')
+  const route = auto ? await routeModel(env, { userId: auth.userId, selected: 'auto', requestText: textOf(userContent), apiKey: claudeKey }) : null
+  const model = compat ? askedModel : route ? route.model : MODELS.has(askedModel) ? askedModel : CONVERSE_DEFAULT_MODEL
+  if (route) console.log(`[converse] route: ${model} (${route.tier}, ${route.via}: ${route.reason})`)
+  const grantLimit = access.dailyLimitUsd != null ? access.dailyLimitUsd : null
   const limit = grantLimit != null ? grantLimit : auth.role === 'Superadmin' ? DAILY_LIMIT_SUPERADMIN_USD : DAILY_LIMIT_USD
   const spent = await (grantLimit != null ? spentTodayOn(env, auth.userId, provider) : spentToday(env, auth.userId)).catch(() => 0)
   if (spent >= limit) {
