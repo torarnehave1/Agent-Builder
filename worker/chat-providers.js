@@ -76,10 +76,12 @@ export function resolveChatProvider(model, env) {
       configured: !!binding?.fetch,
       missing: `${p.bindingName} service binding is not configured.`,
       // A thrown fetch is left to the loop's own crash handling, as before this module existed.
-      async send({ userId, messages, tools, temperature }) {
+      async send({ userId, messages, tools, temperature, requireUserKey = false }) {
         const res = await binding.fetch(p.url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          // requireUserKey: vegr.ai /converse (2026-12-02) — the provider worker must not fall back to
+          // the platform key when the user's key is missing or unreadable.
+          headers: { 'Content-Type': 'application/json', ...(requireUserKey ? { 'X-Require-User-Key': '1' } : {}) },
           body: JSON.stringify({
             userId,
             model: id.slice(prefix.length),

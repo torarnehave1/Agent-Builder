@@ -187,7 +187,7 @@ export async function runCompat({ env, auth, token, model, turns, save, send, sy
 
   let said = false
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const { ok, status, data } = await provider.send({ userId: auth.userId, messages, tools: toolDefs() })
+    const { ok, status, data } = await provider.send({ userId: auth.userId, messages, tools: toolDefs(), requireUserKey: true })
     if (data?.usage) {
       usage.input += data.usage.prompt_tokens || data.usage.input_tokens || 0
       usage.output += data.usage.completion_tokens || data.usage.output_tokens || 0
