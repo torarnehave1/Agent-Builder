@@ -12498,13 +12498,15 @@ async function executeTranscribeContactRecording(input, env) {
     if (declaredBytes > SERVER_TRANSCRIBE_RANGE_MAX_BYTES) {
       throw new Error(`The recording is ${mb} MB; server transcription of MP4/M4A takes at most ${SERVER_TRANSCRIBE_RANGE_MAX_BYTES / 1048576} MB. Nothing was transcribed.`)
     }
-    tx = await transcribeMp4FromUrl(env, recordingUrl, declaredBytes, { language: input.language || 'no' })
+    tx = await transcribeMp4FromUrl(env, recordingUrl, declaredBytes, { language: input.language || 'no', userId, requireUserKey: input.requireUserKey === true })
   } else {
     const buf = new Uint8Array(await audioRes.arrayBuffer())
     tx = await transcribeAudioBytes(env, buf, {
       fileName,
       contentType: audioType || 'audio/webm',
       language: input.language || 'no',
+      userId,
+      requireUserKey: input.requireUserKey === true,
     })
   }
   if (!tx.text) throw new Error('Whisper returned no text for this recording')

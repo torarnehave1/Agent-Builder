@@ -115,19 +115,25 @@ export function formatClock(ms) {
   return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
 }
 
-async function whisper(env, blob, fileName, language) {
+// keyOpts (2026-12-02): { userId, requireUserKey }. userId lets openai-worker pay with that user's own
+// OpenAI key (trusted over the binding). requireUserKey (vegr.ai) makes it refuse instead of falling
+// back to the platform key; that refusal stops the whole transcription (code 'no_key').
+async function whisper(env, blob, fileName, language, keyOpts = {}) {
   const fd = new FormData()
   fd.append('file', blob, fileName)
   fd.append('model', 'whisper-1')
   if (language) fd.append('language', language)
+  if (keyOpts.userId) fd.append('userId', keyOpts.userId)
+  const headers = keyOpts.requireUserKey ? { 'X-Require-User-Key': '1' } : undefined
   const target = env.OPENAI_WORKER?.fetch
     ? (req) => env.OPENAI_WORKER.fetch('https://openai-worker/audio', req)
     : (req) => fetch('https://openai.vegvisr.org/audio', req)
   let lastErr = null
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const res = await target({ method: 'POST', body: fd })
+      const res = await target({ method: 'POST', body: fd, ...(headers ? { headers } : {}) })
       const data = await res.json().catch(() => ({}))
+      if (res.status === 403 && data?.code === 'no_key') throw Object.assign(new Error(data.error), { code: 'no_key' })
       if (!res.ok) throw new Error(data?.error?.message || data?.error || `Whisper HTTP ${res.status}`)
       return String(data.text || data.transcription || '').trim()
     } catch (e) {
@@ -143,7 +149,7 @@ async function whisper(env, blob, fileName, language) {
  * call. Returns { text, chunks, failed }.
  * text is "[mm:ss] …" paragraphs, one per piece, like the chat's browser transcription.
  */
-export async function transcribeAudioBytes(env, buf, { fileName = 'audio.webm', contentType = 'audio/webm', language = 'no' } = {}) {
+export async function transcribeAudioBytes(env, buf, { fileName = 'audio.webm', contentType = 'audio/webm', language = 'no', userId = null, requireUserKey = false } = {}) {
   let pieces
   let pieceExt = null
   if (buf.length <= WHISPER_MAX_BYTES) {
@@ -164,13 +170,13 @@ export async function transcribeAudioBytes(env, buf, { fileName = 'audio.webm', 
     if (tooBig) throw new Error(`A ${split.format} piece is ${(tooBig.bytes / 1048576).toFixed(1)} MB and cannot be made smaller; Whisper takes at most 24 MB.`)
   }
   const ext = pieceExt || (fileName.split('.').pop() || 'webm').toLowerCase()
-  return whisperPieces(env, pieces, { ext, contentType, language, concurrency: CONCURRENCY, partsOf: (p) => p.parts })
+  return whisperPieces(env, pieces, { ext, contentType, language, concurrency: CONCURRENCY, partsOf: (p) => p.parts, keyOpts: { userId, requireUserKey } })
 }
 
 // Send pieces to Whisper, `concurrency` at a time, and join the text. partsOf(piece) gives the
 // piece's bytes (may be async: the range path fetches them only now, so they are freed as soon
 // as that piece is sent).
-async function whisperPieces(env, pieces, { ext, contentType, language, concurrency, partsOf }) {
+async function whisperPieces(env, pieces, { ext, contentType, language, concurrency, partsOf, keyOpts = {} }) {
   const results = new Array(pieces.length)
   let next = 0
   const worker = async () => {
@@ -179,8 +185,9 @@ async function whisperPieces(env, pieces, { ext, contentType, language, concurre
       const piece = pieces[i]
       try {
         const blob = new Blob(await partsOf(piece), { type: contentType })
-        results[i] = { ok: true, text: await whisper(env, blob, `part_${i + 1}.${ext}`, language) }
+        results[i] = { ok: true, text: await whisper(env, blob, `part_${i + 1}.${ext}`, language, keyOpts) }
       } catch (e) {
+        if (e.code === 'no_key') throw e
         results[i] = { ok: false, text: `[Feil i denne delen: ${e.message}]` }
       }
     }
@@ -221,7 +228,7 @@ async function fetchRange(fetchFn, url, start, end) { // [start, end)
  * Transcribe a plain MP4/M4A at `url` of `totalBytes` bytes without holding it in memory.
  * The URL must answer Range requests with 206 (R2 does). Same result shape as transcribeAudioBytes.
  */
-export async function transcribeMp4FromUrl(env, url, totalBytes, { language = 'no', fetchFn = fetch } = {}) {
+export async function transcribeMp4FromUrl(env, url, totalBytes, { language = 'no', fetchFn = fetch, userId = null, requireUserKey = false } = {}) {
   const u32 = (b, p) => ((b[p] << 24) >>> 0) + (b[p + 1] << 16) + (b[p + 2] << 8) + b[p + 3]
   let moov = null
   let p = 0
@@ -254,5 +261,5 @@ export async function transcribeMp4FromUrl(env, url, totalBytes, { language = 'n
     }
     return out
   }
-  return whisperPieces(env, pieces, { ext: 'm4a', contentType: 'audio/mp4', language, concurrency: RANGE_CONCURRENCY, partsOf })
+  return whisperPieces(env, pieces, { ext: 'm4a', contentType: 'audio/mp4', language, concurrency: RANGE_CONCURRENCY, partsOf, keyOpts: { userId, requireUserKey } })
 }

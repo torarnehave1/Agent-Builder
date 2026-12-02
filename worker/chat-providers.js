@@ -24,7 +24,9 @@ export const KIMI_MODEL_PREFIX = 'kimi/'
 const WORKER_PROVIDERS = {
   [OPENAI_MODEL_PREFIX]: {
     name: 'openai', label: 'OpenAI', bindingName: 'OPENAI_WORKER',
-    url: 'https://openai.vegvisr.org/chat', maxTokenField: 'max_completion_tokens', maxTokens: 4096,
+    // The binding's own hostname: openai-worker trusts a userId only from https://openai-worker/…
+    // (2026-11-30 identity fix), so the user's own key is found and the platform key never pays.
+    url: 'https://openai-worker/chat', maxTokenField: 'max_completion_tokens', maxTokens: 4096,
   },
   [GROK_MODEL_PREFIX]: {
     name: 'grok', label: 'Grok', bindingName: 'GROK_WORKER',

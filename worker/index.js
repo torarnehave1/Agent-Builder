@@ -3446,6 +3446,8 @@ export default {
           input.recordingId = str('recordingId')
           input.graphId = str('graphId')
           input.language = str('language')
+          // vegr.ai's MCP tool (2026-12-02): pay only with the caller's own OpenAI key, never the platform's.
+          if (body.requireUserKey === true) input.requireUserKey = true
           if (!input.recordingId) return new Response(JSON.stringify({ success: false, error: 'recordingId is required' }), { status: 400, headers: corsHeaders })
         }
         try {
@@ -3453,6 +3455,7 @@ export default {
           return new Response(JSON.stringify({ success: true, ...r }), { headers: corsHeaders })
         } catch (e) {
           const status = /No interaction|No recording|has no recording|contact_logs table|contacts table/i.test(e.message) ? 404
+            : e.code === 'no_key' ? 403
             : /takes at most/.test(e.message) ? 400
             : /required/.test(e.message) ? 400 : 502
           return new Response(JSON.stringify({ success: false, error: e.message }), { status, headers: corsHeaders })
