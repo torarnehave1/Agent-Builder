@@ -73,6 +73,97 @@
         "/private/tmp/claude-501/-Users-torarnehave-Documents-GitHub-Agent-Builder/177c4c27-e06f-4fe2-97fb-e616e862989a/scratchpad/ph"
       ],
       "port": 8099
+    },
+    {
+      "name": "vegvisr-node-harness",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "7661",
+        "--directory",
+        "/private/tmp/claude-501/-Users-torarnehave-Documents-GitHub-Agent-Builder/c41b0e67-7a0b-4679-a5a4-321edcd46366/scratchpad/vn"
+      ],
+      "port": 7661
+    },
+    {
+      "name": "vegvisr-frontend-t7",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "/Volumes/T7/vegvisr-frontend",
+        "run",
+        "dev:vue",
+        "--",
+        "--port",
+        "5198"
+      ],
+      "port": 5198
+    },
+    {
+      "name": "recipe-files",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "/private/tmp/claude-501/-Users-torarnehave-Documents-GitHub-Agent-Builder/f82cf680-63e2-4c06-a356-68e051465805/scratchpad/cors_server.py",
+        "/private/tmp/claude-501/-Users-torarnehave-Documents-GitHub-Agent-Builder/f82cf680-63e2-4c06-a356-68e051465805/scratchpad/recipes",
+        "7671"
+      ],
+      "port": 7671
+    },
+    {
+      "name": "vemotion-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "/Volumes/T7/video-generator",
+        "run",
+        "dev"
+      ],
+      "port": 3002
+    },
+    {
+      "name": "knowledge-editor",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "--prefix",
+        "/Users/torarnehave/Documents/GitHub/Knowledge-Editor",
+        "vite",
+        "/Users/torarnehave/Documents/GitHub/Knowledge-Editor",
+        "--port",
+        "5197",
+        "--strictPort"
+      ],
+      "port": 5197
+    },
+    {
+      "name": "vegrai-chat",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "/Volumes/T7/vegrai-chat",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5190",
+        "--strictPort"
+      ],
+      "port": 5190
+    },
+    {
+      "name": "vemotion-dev-curves",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "/Volumes/T7/video-generator",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "3012",
+        "--strictPort"
+      ],
+      "port": 3012
     }
   ]
 }
