@@ -38,6 +38,10 @@ export const CONNECTORS = {
     authorizeParams: { token_access_type: 'offline' },
     // Read-only tool whose answer names the account; shown as "Koblet til som …".
     whoAmITool: 'who_am_i',
+    // Dropbox refuses Dynamic Client Registration ("Only pre-registered MCP trusted partners are
+    // allowed", HTTP 403, 2026-12-03), so VEGR.AI signs in with its own Dropbox app (architect,
+    // 2026-12-03, A). Key and secret are worker secrets, never stored in D1.
+    staticClient: { idEnv: 'DROPBOX_APP_KEY', secretEnv: 'DROPBOX_APP_SECRET' },
   },
 }
 
@@ -98,9 +102,9 @@ export function redirectUri(env) {
 }
 
 // ── schema ────────────────────────────────────────────────────────────────
-let tablesReady = false
+const readyDbs = new WeakSet() // per D1 binding, created once per isolate
 export async function ensureTables(db) {
-  if (tablesReady) return
+  if (readyDbs.has(db)) return
   await db.prepare(
     `CREATE TABLE IF NOT EXISTS mcp_connector_clients (
        connector_id TEXT PRIMARY KEY, redirect_uri TEXT NOT NULL, client_id TEXT NOT NULL,
@@ -120,7 +124,7 @@ export async function ensureTables(db) {
        connected_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
        PRIMARY KEY (user_id, connector_id))`,
   ).run()
-  tablesReady = true
+  readyDbs.add(db)
 }
 
 // ── discovery + registration ─────────────────────────────────────────────
@@ -136,7 +140,7 @@ async function getJson(fetchFn, url) {
 }
 
 /** The authorization server's endpoints for an MCP server, found the way the MCP spec describes. */
-export async function discover(fetchFn, mcpUrl) {
+export async function discover(fetchFn, mcpUrl, { needRegistration = true } = {}) {
   const probe = await fetchFn(mcpUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
@@ -160,7 +164,7 @@ export async function discover(fetchFn, mcpUrl) {
     } catch { as = null }
   }
   if (!as?.authorization_endpoint || !as?.token_endpoint) throw new ConnectorError('No authorization server metadata found.', 'discovery')
-  if (!as.registration_endpoint) throw new ConnectorError('The authorization server does not accept new clients (no registration endpoint).', 'discovery')
+  if (needRegistration && !as.registration_endpoint) throw new ConnectorError('The authorization server does not accept new clients (no registration endpoint).', 'discovery')
   const methods = as.code_challenge_methods_supported
   if (Array.isArray(methods) && !methods.includes('S256')) throw new ConnectorError('The authorization server does not support PKCE S256.', 'discovery')
   return {
@@ -178,6 +182,25 @@ export async function ensureClient(env, connector, deps = {}) {
   await ensureTables(env.DB)
   const redirect = redirectUri(env)
   const row = await env.DB.prepare('SELECT * FROM mcp_connector_clients WHERE connector_id = ?').bind(connector.id).first()
+  if (connector.staticClient) {
+    // A pre-registered app: only the endpoints are discovered (and kept); the key comes from env.
+    const clientId = env[connector.staticClient.idEnv]
+    if (!clientId) throw new ConnectorError(`${connector.label} is not set up on VEGR.AI yet (the app key ${connector.staticClient.idEnv} is missing).`, 'config')
+    const clientSecret = env[connector.staticClient.secretEnv] || null
+    if (row && row.redirect_uri === redirect && row.client_id === clientId) return { ...row, client_secret: clientSecret }
+    const d = await discover(fetchFn, connector.mcpUrl, { needRegistration: false })
+    await env.DB.prepare(
+      `INSERT INTO mcp_connector_clients (connector_id, redirect_uri, client_id, secret_iv, secret_ct, authorization_endpoint, token_endpoint, revocation_endpoint, resource, registered_at)
+       VALUES (?1, ?2, ?3, NULL, NULL, ?4, ?5, ?6, ?7, CURRENT_TIMESTAMP)
+       ON CONFLICT(connector_id) DO UPDATE SET redirect_uri = ?2, client_id = ?3, secret_iv = NULL, secret_ct = NULL,
+         authorization_endpoint = ?4, token_endpoint = ?5, revocation_endpoint = ?6, resource = ?7, registered_at = CURRENT_TIMESTAMP`,
+    ).bind(connector.id, redirect, clientId, d.authorizationEndpoint, d.tokenEndpoint, d.revocationEndpoint, d.resource).run()
+    return {
+      connector_id: connector.id, redirect_uri: redirect, client_id: clientId, client_secret: clientSecret,
+      authorization_endpoint: d.authorizationEndpoint, token_endpoint: d.tokenEndpoint,
+      revocation_endpoint: d.revocationEndpoint, resource: d.resource,
+    }
+  }
   if (row && row.redirect_uri === redirect) {
     const secret = row.secret_ct ? await unseal(env, { iv: row.secret_iv, ciphertext: row.secret_ct }) : null
     return { ...row, client_secret: secret }

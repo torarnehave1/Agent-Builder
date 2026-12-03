@@ -93,6 +93,7 @@ function fakeFetch(url, init = {}) {
     if (p.get('grant_type') === 'authorization_code') {
       assert.equal(p.get('code'), 'the-code')
       assert.equal(p.get('client_id'), 'client-abc')
+      assert.equal(p.get('client_secret'), expectSecret, 'secret sent only for the pre-registered app')
       assert.ok(p.get('code_verifier'), 'PKCE verifier sent')
       lastVerifier = p.get('code_verifier')
     } else {
@@ -108,10 +109,14 @@ function fakeFetch(url, init = {}) {
   throw new Error(`unexpected fetch ${method} ${u}`)
 }
 let lastVerifier = null
+let expectSecret = 'app-secret'
 
 let clock = 1_800_000_000_000
 const deps = { fetch: fakeFetch, now: () => clock }
-const env = { DB: d1(), INTERNAL_SHARED_SECRET: 'test-secret-for-connectors' }
+const env = { DB: d1(), INTERNAL_SHARED_SECRET: 'test-secret-for-connectors', DROPBOX_APP_KEY: 'client-abc', DROPBOX_APP_SECRET: 'app-secret' }
+
+// 0. Dropbox uses VEGR.AI's own app (Dropbox refuses registration): without its key, a clear error.
+await assert.rejects(startConnect({ ...env, DROPBOX_APP_KEY: undefined }, 'user-1', 'dropbox', null, deps), (e) => e.code === 'config' && /DROPBOX_APP_KEY/.test(e.message))
 
 // 1. Start: registers once, keeps state + verifier on the server, asks for read scopes only.
 const { authorizeUrl } = await startConnect(env, 'user-1', 'dropbox', 'https://vegr.ai/?view=keys', deps)
@@ -126,7 +131,9 @@ assert.ok(!authorizeUrl.includes('user-1'), 'the user id is not in the URL')
 const state = au.searchParams.get('state')
 assert.ok(state.length >= 40, 'random state')
 await startConnect(env, 'user-1', 'dropbox', null, deps)
-assert.equal(calls.filter((c) => c.u.endsWith('/oauth2/register')).length, 1, 'registered once, reused')
+assert.equal(calls.filter((c) => c.u.endsWith('/oauth2/register')).length, 0, 'pre-registered app: no registration call')
+assert.equal(calls.filter((c) => c.u.endsWith('/oauth-protected-resource/mcp')).length, 1, 'endpoints discovered once, reused')
+assert.ok(!JSON.stringify(env.DB.raw.prepare('SELECT * FROM mcp_connector_clients').all()).includes('app-secret'), 'app secret not stored in D1')
 await assert.rejects(startConnect(env, 'user-1', 'nope', null, deps), /Unknown connector/)
 
 // 2. Callback: unknown state refused; the real one exchanges the code with the verifier, once.
@@ -218,5 +225,21 @@ assert.ok(!a.some((b) => b.type === 'mcp_tool_use' && b.server_name === 'dropbox
 assert.ok(a.some((b) => b.type === 'text' && b.text.includes('/Photos')), 'its result kept as text')
 assert.ok(a.some((b) => b.id === 'mcptoolu_V') && a.some((b) => b.tool_use_id === 'mcptoolu_V'), 'vegr call untouched')
 assert.equal(a[0].type, 'thinking', 'thinking stays first')
+
+// 10. A service that accepts registration (no pre-registered app): registered once as a public client.
+{
+  const saved = CONNECTORS.dropbox.staticClient
+  delete CONNECTORS.dropbox.staticClient
+  expectSecret = null
+  const env2 = { DB: d1(), INTERNAL_SHARED_SECRET: 'x' }
+  const before = calls.filter((c) => c.u.endsWith('/oauth2/register')).length
+  const s1 = new URL((await startConnect(env2, 'u2', 'dropbox', null, deps)).authorizeUrl).searchParams.get('state')
+  await startConnect(env2, 'u2', 'dropbox', null, deps)
+  assert.equal(calls.filter((c) => c.u.endsWith('/oauth2/register')).length - before, 1, 'registered once, reused')
+  refreshBroken = false
+  const r = await finishConnect(env2, new URLSearchParams({ state: s1, code: 'the-code' }), deps)
+  assert.equal(r.userId, 'u2')
+  CONNECTORS.dropbox.staticClient = saved
+}
 
 console.log('test-connectors: all passed')
