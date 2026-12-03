@@ -21,7 +21,7 @@ check('an id without a known prefix has no provider', resolveChatProvider('claud
 
 // ── worker-backed providers: body and binding ──
 for (const [model, binding, url, tokenField, tokens, bare] of [
-  ['openai/gpt-5.6-luna', 'OPENAI_WORKER', 'https://openai.vegvisr.org/chat', 'max_completion_tokens', 4096, 'gpt-5.6-luna'],
+  ['openai/gpt-5.6-luna', 'OPENAI_WORKER', 'https://openai-worker/chat', 'max_completion_tokens', 4096, 'gpt-5.6-luna'],
   ['grok/grok-4.5', 'GROK_WORKER', 'https://grok.vegvisr.org/chat', 'max_tokens', 4096, 'grok-4.5'],
   ['gemini/gemini-2.5-pro', 'GEMINI_WORKER', 'https://gemini.vegvisr.org/chat', 'max_tokens', 8192, 'gemini-2.5-pro'],
 ]) {
