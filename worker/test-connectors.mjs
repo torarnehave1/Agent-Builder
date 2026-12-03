@@ -134,6 +134,7 @@ assert.equal(au.origin + au.pathname, 'https://www.dropbox.com/oauth2/authorize'
 assert.equal(au.searchParams.get('client_id'), 'client-abc')
 assert.equal(au.searchParams.get('code_challenge_method'), 'S256')
 assert.equal(au.searchParams.get('token_access_type'), 'offline')
+assert.equal(au.searchParams.get('force_reapprove'), 'true', 'approval page shown on every connect')
 assert.equal(au.searchParams.get('resource'), MCP)
 assert.ok(!au.searchParams.get('scope').split(' ').some((s) => s.endsWith('.write')), 'no write scope asked for')
 assert.ok(!authorizeUrl.includes('user-1'), 'the user id is not in the URL')

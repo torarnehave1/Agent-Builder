@@ -34,8 +34,10 @@ export const CONNECTORS = {
     mcpUrl: 'https://mcp.dropbox.com/mcp',
     // Read scopes only (decision A). Dropbox lists these in its protected-resource metadata.
     scopes: ['account_info.read', 'files.metadata.read', 'files.content.read', 'sharing.read', 'file_requests.read'],
-    // Dropbox gives a refresh token only for offline access.
-    authorizeParams: { token_access_type: 'offline' },
+    // Dropbox gives a refresh token only for offline access. force_reapprove: show Dropbox's
+    // approval page (app name, icon, read-only permissions) on every connect, not only the first;
+    // otherwise a person who approved before is sent straight back (architect, 2026-12-03).
+    authorizeParams: { token_access_type: 'offline', force_reapprove: 'true' },
     // Read-only tool whose answer names the account; shown as "Koblet til som …".
     whoAmITool: 'who_am_i',
     // Dropbox refuses Dynamic Client Registration ("Only pre-registered MCP trusted partners are
