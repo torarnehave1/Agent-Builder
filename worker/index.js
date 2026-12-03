@@ -322,6 +322,19 @@ function buildKnowledgePrompt(scope, universe, selected, webSearch) {
   return p
 }
 
+// Where /github/oauth/callback may send the browser back to: a vegvisr.org or vegr.ai page (or
+// localhost while developing). Anything else is dropped, so the redirect cannot be pointed elsewhere.
+function githubReturnTo(raw) {
+  if (!raw || typeof raw !== 'string') return null
+  try {
+    const u = new URL(raw)
+    if (!/^https?:$/.test(u.protocol)) return null
+    if (!/^(?:localhost|127\.0\.0\.1|(?:[\w-]+\.)*vegvisr\.org|(?:[\w-]+\.)*vegr\.ai)$/i.test(u.hostname)) return null
+    if (u.protocol === 'http:' && !/^(?:localhost|127\.0\.0\.1)$/.test(u.hostname)) return null
+    return u.toString()
+  } catch { return null }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
@@ -739,8 +752,10 @@ export default {
         if (!auth?.userId) {
           return new Response('Not signed in to Agent-Builder.', { status: 401 })
         }
-        // state carries the userId so the callback (a separate request) knows who to attach the token to.
-        const state = btoa(JSON.stringify({ userId: auth.userId, ts: Date.now() }))
+        // state carries the userId so the callback (a separate request) knows who to attach the token to,
+        // and returnTo (2026-12-03) the page to come back to: vegr.ai connects GitHub from My keys.
+        const returnTo = githubReturnTo(url.searchParams.get('returnTo'))
+        const state = btoa(JSON.stringify({ userId: auth.userId, ts: Date.now(), ...(returnTo ? { returnTo } : {}) }))
         return Response.redirect(buildGithubAuthorizeUrl(env, state), 302)
       }
 
@@ -749,14 +764,22 @@ export default {
         const code = url.searchParams.get('code')
         const state = url.searchParams.get('state')
         let userId = null
-        try { userId = JSON.parse(atob(state || '')).userId } catch { userId = null }
+        let returnTo = null
+        try {
+          const st = JSON.parse(atob(state || ''))
+          userId = st.userId
+          returnTo = githubReturnTo(st.returnTo)
+        } catch { userId = null }
         if (!code || !userId) {
           return new Response('Missing code or invalid state from GitHub.', { status: 400 })
         }
         try {
           const tokenData = await exchangeGithubCode(env, code)
           const { accountLogin } = await saveGithubConnection(env, userId, tokenData)
-          const redirectTarget = `${env.FRONTEND_BASE_URL || 'https://agent-builder.vegvisr.org'}/?github=connected${accountLogin ? `&as=${encodeURIComponent(accountLogin)}` : ''}`
+          const back = new URL(returnTo || `${env.FRONTEND_BASE_URL || 'https://agent-builder.vegvisr.org'}/`)
+          back.searchParams.set('github', 'connected')
+          if (accountLogin) back.searchParams.set('as', accountLogin)
+          const redirectTarget = back.toString()
           return Response.redirect(redirectTarget, 302)
         } catch (err) {
           console.error('[/github/oauth/callback] failed', err)
