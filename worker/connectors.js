@@ -42,6 +42,10 @@ export const CONNECTORS = {
     // allowed", HTTP 403, 2026-12-03), so VEGR.AI signs in with its own Dropbox app (architect,
     // 2026-12-03, A). Key and secret are worker secrets, never stored in D1.
     staticClient: { idEnv: 'DROPBOX_APP_KEY', secretEnv: 'DROPBOX_APP_SECRET' },
+    // Dropbox's /2/auth/token/revoke is not RFC 7009: it takes the access token in the
+    // Authorization header (a form body gets HTTP 400), and disables that token's refresh token
+    // with it. Found 2026-12-03: the RFC 7009 call failed silently on every disconnect.
+    revoke: 'bearer',
   },
 }
 
@@ -400,24 +404,42 @@ export async function disconnect(env, userId, connectorId, deps = {}) {
   const fetchFn = deps.fetch || fetch
   await ensureTables(env.DB)
   const row = await env.DB.prepare('SELECT * FROM mcp_connections WHERE user_id = ? AND connector_id = ?').bind(userId, connectorId).first()
-  if (!row) return { removed: false }
+  if (!row) return { removed: false, revoked: false }
   const connector = CONNECTORS[connectorId]
+  let revoked = false
   try {
-    const tokens = await unseal(env, row)
     const client = connector ? await env.DB.prepare('SELECT * FROM mcp_connector_clients WHERE connector_id = ?').bind(connectorId).first() : null
     if (client?.revocation_endpoint) {
-      for (const t of [tokens.refresh_token, tokens.access_token].filter(Boolean)) {
-        await fetchFn(client.revocation_endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ token: t, client_id: client.client_id }).toString(),
-        }).catch(() => {})
+      if (connector.revoke === 'bearer') {
+        // A fresh access token (refreshed if it ran out); an expired connection has none, and its
+        // refresh token is already dead at the service.
+        const access = await getAccessToken(env, userId, connectorId, deps).catch(() => null)
+        if (access) {
+          const r = await fetchFn(client.revocation_endpoint, { method: 'POST', headers: { Authorization: `Bearer ${access}` } })
+          revoked = r.ok
+          if (!r.ok) console.error(`[connectors] revoke ${connectorId} HTTP ${r.status}`, (await r.text().catch(() => '')).slice(0, 200))
+        }
+      } else {
+        const tokens = await unseal(env, row)
+        const sent = [tokens.refresh_token, tokens.access_token].filter(Boolean)
+        let ok = sent.length > 0
+        for (const t of sent) {
+          const r = await fetchFn(client.revocation_endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token: t, client_id: client.client_id }).toString(),
+          })
+          if (!r.ok) { ok = false; console.error(`[connectors] revoke ${connectorId} HTTP ${r.status}`, (await r.text().catch(() => '')).slice(0, 200)) }
+        }
+        revoked = ok
       }
     }
   } catch (e) { console.error(`[connectors] revoke ${connectorId} failed`, e?.message || e) }
+  if (revoked) console.log(`[connectors] revoked ${connectorId} for user ${userId}`)
+  // Removed on our side whatever the service answered: the person asked to be disconnected.
   await env.DB.prepare('DELETE FROM mcp_connections WHERE user_id = ? AND connector_id = ?').bind(userId, connectorId).run()
   forgetTools(userId, connectorId)
-  return { removed: true }
+  return { removed: true, revoked }
 }
 
 // ── a minimal MCP client (Streamable HTTP) ───────────────────────────────

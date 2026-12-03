@@ -38,6 +38,7 @@ const MCP = 'https://mcp.dropbox.com/mcp'
 const calls = []
 let tokenSeq = 0
 let refreshBroken = false
+let refreshRevoked = false
 const issued = new Map() // access token -> valid
 function fakeFetch(url, init = {}) {
   const u = String(url)
@@ -99,13 +100,21 @@ function fakeFetch(url, init = {}) {
     } else {
       assert.equal(p.get('grant_type'), 'refresh_token')
       assert.equal(p.get('refresh_token'), 'refresh-1')
-      if (refreshBroken) return json({ error: 'invalid_grant', error_description: 'revoked' }, 400)
+      if (refreshBroken || refreshRevoked) return json({ error: 'invalid_grant', error_description: 'revoked' }, 400)
     }
     const access = `access-${++tokenSeq}`
     issued.set(access, true)
     return json({ access_token: access, expires_in: 14400, ...(p.get('grant_type') === 'authorization_code' ? { refresh_token: 'refresh-1' } : {}) })
   }
-  if (u === 'https://api.dropboxapi.com/2/auth/token/revoke') return json({})
+  if (u === 'https://api.dropboxapi.com/2/auth/token/revoke') {
+    // Like the real one: the token in the Authorization header, never a form body (HTTP 400).
+    const tok = (init.headers?.Authorization || '').replace(/^Bearer /, '')
+    if (init.body || !tok) return Promise.resolve(new Response('Error in call to API function "auth/token/revoke": Invalid authorization value in HTTP header/URL parameter', { status: 400 }))
+    if (!issued.get(tok)) return json({ error: { '.tag': 'invalid_access_token' } }, 401)
+    for (const k of issued.keys()) issued.set(k, false)
+    refreshRevoked = true
+    return Promise.resolve(new Response('null', { status: 200, headers: { 'content-type': 'application/json' } }))
+  }
   throw new Error(`unexpected fetch ${method} ${u}`)
 }
 let lastVerifier = null
@@ -184,11 +193,26 @@ assert.equal(expired.active.length, 0)
 assert.deepEqual(expired.problems, [{ id: 'dropbox', label: 'Dropbox', reason: 'expired' }])
 assert.match(connectorCatalogBlock(expired), /connect it again/)
 
-// 6. Disconnect revokes and deletes.
-const revokesBefore = calls.filter((c) => c.u.endsWith('/token/revoke')).length
-assert.deepEqual(await disconnect(env, 'user-1', 'dropbox', deps), { removed: true })
-assert.ok(calls.filter((c) => c.u.endsWith('/token/revoke')).length > revokesBefore, 'tokens revoked at Dropbox')
+// 6. Disconnect deletes; an expired connection has nothing left to revoke.
+assert.deepEqual(await disconnect(env, 'user-1', 'dropbox', deps), { removed: true, revoked: false })
 assert.equal((await listConnections(env, 'user-1'))[0].connected, false)
+assert.deepEqual(await disconnect(env, 'user-1', 'dropbox', deps), { removed: false, revoked: false }, 'nothing to remove twice')
+
+// 6b. A live connection whose access token ran out: refreshed, then revoked with a Bearer header,
+// which also kills the refresh token at Dropbox (found live 2026-12-03: a form body got HTTP 400).
+refreshBroken = false
+const st2 = new URL((await startConnect(env, 'user-1', 'dropbox', null, deps)).authorizeUrl).searchParams.get('state')
+await finishConnect(env, new URLSearchParams({ state: st2, code: 'the-code' }), deps)
+clock += 14400 * 1000 + 1
+const revokesBefore = calls.filter((c) => c.u.endsWith('/token/revoke')).length
+assert.deepEqual(await disconnect(env, 'user-1', 'dropbox', deps), { removed: true, revoked: true })
+const rev = calls.filter((c) => c.u.endsWith('/token/revoke')).slice(revokesBefore)
+assert.equal(rev.length, 1, 'one revoke call')
+assert.match(rev[0].headers.Authorization, /^Bearer access-\d+$/, 'token in the Authorization header')
+assert.ok(!rev[0].body, 'no form body')
+assert.ok(refreshRevoked, 'refresh token dead at Dropbox')
+assert.equal((await listConnections(env, 'user-1'))[0].connected, false)
+refreshRevoked = false
 
 // 7. Expired sign-in and a denied consent come back with the connector named.
 const late = new URL((await startConnect(env, 'user-1', 'dropbox', null, deps)).authorizeUrl).searchParams.get('state')
