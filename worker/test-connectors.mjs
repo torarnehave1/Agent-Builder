@@ -1,0 +1,222 @@
+// connectors.js (2026-12-03): discovery → registration → PKCE sign-in → encrypted tokens → refresh →
+// read-only toolset → disconnect, against a fake Dropbox (fetch) and a real SQLite standing in for D1.
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import {
+  CONNECTORS, startConnect, finishConnect, getAccessToken, listConnections, disconnect,
+  loadActiveConnectors, connectorServers, connectorToolsets, connectorCatalogBlock,
+  parseSse, readOnlyTools, safeReturnTo, b64url, accountLabelFrom,
+} from './connectors.js'
+import { textifyForeignServerCalls } from './converse-messages.js'
+
+// ── a D1 look-alike over node:sqlite (D1's ?1 placeholders become positional) ──
+function d1() {
+  const db = new DatabaseSync(':memory:')
+  const prep = (sql, args) => {
+    const order = []
+    const plain = sql.replace(/\?(\d+)/g, (_, n) => { order.push(Number(n) - 1); return '?' })
+    const vals = order.length ? order.map((i) => args[i]) : args
+    return { st: db.prepare(plain), vals: vals.map((v) => (v === undefined ? null : v)) }
+  }
+  return {
+    raw: db,
+    prepare(sql) {
+      let args = []
+      const api = {
+        bind(...a) { args = a; return api },
+        async run() { const { st, vals } = prep(sql, args); st.run(...vals); return { success: true } },
+        async first() { const { st, vals } = prep(sql, args); return st.get(...vals) ?? null },
+        async all() { const { st, vals } = prep(sql, args); return { results: st.all(...vals) } },
+      }
+      return api
+    },
+  }
+}
+
+// ── a fake Dropbox: MCP server + authorization server ──
+const MCP = 'https://mcp.dropbox.com/mcp'
+const calls = []
+let tokenSeq = 0
+let refreshBroken = false
+const issued = new Map() // access token -> valid
+function fakeFetch(url, init = {}) {
+  const u = String(url)
+  const method = init.method || 'GET'
+  calls.push({ u, method, body: init.body, headers: init.headers })
+  const json = (o, status = 200, headers = {}) => Promise.resolve(new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', ...headers } }))
+  if (u === MCP && method === 'POST') {
+    const auth = init.headers?.Authorization || ''
+    const tok = auth.replace(/^Bearer /, '')
+    if (!tok || !issued.get(tok)) {
+      return Promise.resolve(new Response('missing bearer token', { status: 401, headers: { 'www-authenticate': 'Bearer resource_metadata="https://mcp.dropbox.com/.well-known/oauth-protected-resource/mcp"' } }))
+    }
+    const msg = JSON.parse(init.body)
+    if (msg.method === 'initialize') return json({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {} } }, 200, { 'mcp-session-id': 'sess-1' })
+    if (!msg.id) return Promise.resolve(new Response(null, { status: 202 }))
+    assert.equal(init.headers['Mcp-Session-Id'], 'sess-1', 'session id sent after initialize')
+    let result
+    if (msg.method === 'tools/list') {
+      result = { tools: [
+        { name: 'search', description: 'Search files. More text.', annotations: { readOnlyHint: true } },
+        { name: 'list_folder', description: 'List a folder.', annotations: { readOnlyHint: true } },
+        { name: 'delete', description: 'Delete a file.', annotations: { destructiveHint: true } },
+        { name: 'create_shared_link', description: 'Share.' },
+      ] }
+    } else if (msg.method === 'tools/call') {
+      result = { content: [{ type: 'text', text: '{"name":"Test Person","email":"person@example.com"}' }] }
+    }
+    // Answer as an event stream, the way a Streamable HTTP server may.
+    return Promise.resolve(new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } }))
+  }
+  if (u === MCP && method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }))
+  if (u === 'https://mcp.dropbox.com/.well-known/oauth-protected-resource/mcp') {
+    return json({ resource: MCP, authorization_servers: ['https://www.dropbox.com'] })
+  }
+  if (u === 'https://www.dropbox.com/.well-known/oauth-authorization-server') {
+    return json({
+      issuer: 'https://www.dropbox.com',
+      authorization_endpoint: 'https://www.dropbox.com/oauth2/authorize',
+      token_endpoint: 'https://api.dropboxapi.com/oauth2/token',
+      revocation_endpoint: 'https://api.dropboxapi.com/2/auth/token/revoke',
+      registration_endpoint: 'https://www.dropbox.com/oauth2/register',
+      code_challenge_methods_supported: ['plain', 'S256'],
+    })
+  }
+  if (u === 'https://www.dropbox.com/oauth2/register') {
+    const reg = JSON.parse(init.body)
+    assert.equal(reg.token_endpoint_auth_method, 'none', 'registers as a public client')
+    assert.deepEqual(reg.redirect_uris, ['https://agent.vegvisr.org/connectors/callback'])
+    return json({ client_id: 'client-abc' }, 201)
+  }
+  if (u === 'https://api.dropboxapi.com/oauth2/token') {
+    const p = new URLSearchParams(init.body)
+    if (p.get('grant_type') === 'authorization_code') {
+      assert.equal(p.get('code'), 'the-code')
+      assert.equal(p.get('client_id'), 'client-abc')
+      assert.ok(p.get('code_verifier'), 'PKCE verifier sent')
+      lastVerifier = p.get('code_verifier')
+    } else {
+      assert.equal(p.get('grant_type'), 'refresh_token')
+      assert.equal(p.get('refresh_token'), 'refresh-1')
+      if (refreshBroken) return json({ error: 'invalid_grant', error_description: 'revoked' }, 400)
+    }
+    const access = `access-${++tokenSeq}`
+    issued.set(access, true)
+    return json({ access_token: access, expires_in: 14400, ...(p.get('grant_type') === 'authorization_code' ? { refresh_token: 'refresh-1' } : {}) })
+  }
+  if (u === 'https://api.dropboxapi.com/2/auth/token/revoke') return json({})
+  throw new Error(`unexpected fetch ${method} ${u}`)
+}
+let lastVerifier = null
+
+let clock = 1_800_000_000_000
+const deps = { fetch: fakeFetch, now: () => clock }
+const env = { DB: d1(), INTERNAL_SHARED_SECRET: 'test-secret-for-connectors' }
+
+// 1. Start: registers once, keeps state + verifier on the server, asks for read scopes only.
+const { authorizeUrl } = await startConnect(env, 'user-1', 'dropbox', 'https://vegr.ai/?view=keys', deps)
+const au = new URL(authorizeUrl)
+assert.equal(au.origin + au.pathname, 'https://www.dropbox.com/oauth2/authorize')
+assert.equal(au.searchParams.get('client_id'), 'client-abc')
+assert.equal(au.searchParams.get('code_challenge_method'), 'S256')
+assert.equal(au.searchParams.get('token_access_type'), 'offline')
+assert.equal(au.searchParams.get('resource'), MCP)
+assert.ok(!au.searchParams.get('scope').split(' ').some((s) => s.endsWith('.write')), 'no write scope asked for')
+assert.ok(!authorizeUrl.includes('user-1'), 'the user id is not in the URL')
+const state = au.searchParams.get('state')
+assert.ok(state.length >= 40, 'random state')
+await startConnect(env, 'user-1', 'dropbox', null, deps)
+assert.equal(calls.filter((c) => c.u.endsWith('/oauth2/register')).length, 1, 'registered once, reused')
+await assert.rejects(startConnect(env, 'user-1', 'nope', null, deps), /Unknown connector/)
+
+// 2. Callback: unknown state refused; the real one exchanges the code with the verifier, once.
+await assert.rejects(finishConnect(env, new URLSearchParams({ state: 'forged', code: 'x' }), deps), /unknown or already used/)
+const done = await finishConnect(env, new URLSearchParams({ state, code: 'the-code' }), deps)
+assert.equal(done.connectorId, 'dropbox')
+assert.equal(done.userId, 'user-1')
+assert.equal(done.returnTo, 'https://vegr.ai/?view=keys')
+assert.equal(done.accountLabel, 'person@example.com')
+const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(lastVerifier)))
+assert.equal(challenge, au.searchParams.get('code_challenge'), 'verifier matches the challenge sent')
+await assert.rejects(finishConnect(env, new URLSearchParams({ state, code: 'the-code' }), deps), /already used/, 'state is single-use')
+
+// Tokens are not stored in clear text.
+const row = env.DB.raw.prepare('SELECT * FROM mcp_connections').get()
+assert.ok(!row.ciphertext.includes('access-1') && !JSON.stringify(row).includes('refresh-1'), 'tokens encrypted at rest')
+
+// 3. Status.
+const list = await listConnections(env, 'user-1')
+assert.deepEqual(list.find((c) => c.id === 'dropbox'), { id: 'dropbox', label: 'Dropbox', readOnly: true, connected: true, status: 'ok', accountLabel: 'person@example.com', connectedAt: list[0].connectedAt })
+assert.equal((await listConnections(env, 'someone-else'))[0].connected, false, 'another person sees no connection')
+
+// 4. /converse: only read-only tools are enabled; the server gets the person's token.
+const conn = await loadActiveConnectors(env, 'user-1', deps)
+assert.equal(conn.active.length, 1)
+assert.deepEqual(conn.active[0].tools.map((t) => t.name), ['search', 'list_folder'], 'write tools and unannotated tools left out')
+assert.deepEqual(connectorServers(conn), [{ type: 'url', url: MCP, name: 'dropbox', authorization_token: 'access-1' }])
+assert.deepEqual(connectorToolsets(conn), [{
+  type: 'mcp_toolset', mcp_server_name: 'dropbox',
+  default_config: { enabled: false, defer_loading: true },
+  configs: { search: { enabled: true }, list_folder: { enabled: true } },
+}])
+const block = connectorCatalogBlock(conn)
+assert.match(block, /READ ONLY/)
+assert.match(block, /- list_folder: List a folder\./)
+assert.ok(!/delete/.test(block.split('READ ONLY')[1].split('Dropbox (MCP')[1]), 'delete not in the catalogue')
+assert.deepEqual((await loadActiveConnectors(env, 'someone-else', deps)).active, [], 'nobody else gets the connection')
+
+// 5. Refresh shortly before expiry; a revoked refresh token marks the connection expired.
+clock += 14400 * 1000 - 60_000
+assert.equal(await getAccessToken(env, 'user-1', 'dropbox', deps), 'access-2', 'refreshed near expiry')
+clock += 14400 * 1000
+refreshBroken = true
+assert.equal(await getAccessToken(env, 'user-1', 'dropbox', deps), null, 'revoked → null')
+assert.equal((await listConnections(env, 'user-1'))[0].status, 'expired')
+const expired = await loadActiveConnectors(env, 'user-1', deps)
+assert.equal(expired.active.length, 0)
+assert.deepEqual(expired.problems, [{ id: 'dropbox', label: 'Dropbox', reason: 'expired' }])
+assert.match(connectorCatalogBlock(expired), /connect it again/)
+
+// 6. Disconnect revokes and deletes.
+const revokesBefore = calls.filter((c) => c.u.endsWith('/token/revoke')).length
+assert.deepEqual(await disconnect(env, 'user-1', 'dropbox', deps), { removed: true })
+assert.ok(calls.filter((c) => c.u.endsWith('/token/revoke')).length > revokesBefore, 'tokens revoked at Dropbox')
+assert.equal((await listConnections(env, 'user-1'))[0].connected, false)
+
+// 7. Expired sign-in and a denied consent come back with the connector named.
+const late = new URL((await startConnect(env, 'user-1', 'dropbox', null, deps)).authorizeUrl).searchParams.get('state')
+clock += 11 * 60_000
+await assert.rejects(finishConnect(env, new URLSearchParams({ state: late, code: 'x' }), deps), (e) => e.code === 'expired' && e.connectorId === 'dropbox')
+const denied = new URL((await startConnect(env, 'user-1', 'dropbox', null, deps)).authorizeUrl).searchParams.get('state')
+await assert.rejects(finishConnect(env, new URLSearchParams({ state: denied, error: 'access_denied' }), deps), (e) => e.code === 'access_denied')
+
+// 8. Small pure helpers.
+assert.deepEqual(parseSse('event: message\ndata: {"a":1}\n\ndata: {"b":2}\n\n'), [{ a: 1 }, { b: 2 }])
+assert.deepEqual(readOnlyTools([{ name: 'a', annotations: { readOnlyHint: true } }, { name: 'b', annotations: { readOnlyHint: false } }, { name: 'c' }]).map((t) => t.name), ['a'])
+assert.equal(safeReturnTo('https://evil.example/x'), null)
+assert.equal(safeReturnTo('http://vegr.ai/'), null, 'http only for localhost')
+assert.equal(safeReturnTo('https://vegr.ai/?view=keys'), 'https://vegr.ai/?view=keys')
+assert.equal(accountLabelFrom({ content: [{ type: 'text', text: 'no address' }] }), null)
+assert.ok(CONNECTORS.dropbox.scopes.every((s) => s.endsWith('.read')), 'Dropbox: read scopes only')
+
+// 9. A conversation holding Dropbox calls, after Dropbox is disconnected.
+const history = [
+  { role: 'user', content: 'list' },
+  { role: 'assistant', content: [
+    { type: 'thinking', thinking: 't', signature: 's' },
+    { type: 'mcp_tool_use', id: 'mcptoolu_D', name: 'list_folder', server_name: 'dropbox', input: { path: '' } },
+    { type: 'mcp_tool_result', tool_use_id: 'mcptoolu_D', is_error: false, content: [{ type: 'text', text: '/Photos' }] },
+    { type: 'mcp_tool_use', id: 'mcptoolu_V', name: 'graph_index', server_name: 'vegr', input: {} },
+    { type: 'mcp_tool_result', tool_use_id: 'mcptoolu_V', is_error: false, content: [{ type: 'text', text: 'ok' }] },
+  ] },
+]
+const kept = textifyForeignServerCalls(history, new Set(['vegr', 'dropbox']))
+assert.equal(kept, history, 'connected: unchanged')
+const gone = textifyForeignServerCalls(history, new Set(['vegr']))
+const a = gone[1].content
+assert.ok(!a.some((b) => b.type === 'mcp_tool_use' && b.server_name === 'dropbox'), 'dropbox call removed')
+assert.ok(a.some((b) => b.type === 'text' && b.text.includes('/Photos')), 'its result kept as text')
+assert.ok(a.some((b) => b.id === 'mcptoolu_V') && a.some((b) => b.tool_use_id === 'mcptoolu_V'), 'vegr call untouched')
+assert.equal(a[0].type, 'thinking', 'thinking stays first')
+
+console.log('test-connectors: all passed')

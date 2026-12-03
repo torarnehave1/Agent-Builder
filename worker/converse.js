@@ -18,7 +18,8 @@ import { isOpenAICompatibleModel } from './chat-providers.js'
 import { routeModel } from './model-router.js'
 import { browserCommand, browserStatus } from './browser-bridge.js'
 import { runCompat, toClaudeMessages, mcp, resultText } from './converse-compat.js'
-import { closeDanglingCalls, pickMessageText } from './converse-messages.js'
+import { closeDanglingCalls, pickMessageText, textifyForeignServerCalls } from './converse-messages.js'
+import { loadActiveConnectors, connectorServers, connectorToolsets, connectorCatalogBlock, connectorCompatNote } from './connectors.js'
 import { TOOL_DEFINITIONS } from './tool-definitions.js'
 import { executeTool } from './tool-executors.js'
 import { getGithubConnection } from './github.js'
@@ -559,6 +560,13 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
     const [rules, tools] = await Promise.all([loadUserRules(env, token, auth.userId), loadToolCatalog(env, token, auth.userId)])
     const browser = await browserStatus(env, auth.userId).catch(() => ({ connected: false }))
     const github = await getGithubConnection(env, auth.userId).catch(() => null)
+    // Connectors (2026-12-03): the person's own services (Dropbox …), read only. A failure leaves them out.
+    const conn = await loadActiveConnectors(env, auth.userId).catch((e) => {
+      console.error('[converse] connectors not loaded', e?.message || e)
+      return { active: [], problems: [] }
+    })
+    const serverLabel = new Map(conn.active.map((c) => [c.serverName, c.label]))
+    const shownName = (name, server) => (server && server !== MCP_NAME ? `${serverLabel.get(server) || server}: ${name}` : name)
     if (rules) send('rules', { graphId: rules.graphId, title: rules.title, chars: rules.text.length })
     const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
     let usageSent = false
@@ -590,7 +598,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
           turns: [...history, userTurn],
           save: (turn) => saveTurn(env, key, sessionId, auth.userId, turn),
           send,
-          system: `${SYSTEM_COMPAT}${catalogBlock(tools)}${rulesBlock(rules)}\n\nToday is ${today0} (UTC). The signed-in person is ${auth.email || auth.userId}.`,
+          system: `${SYSTEM_COMPAT}${catalogBlock(tools)}${connectorCompatNote(conn)}${rulesBlock(rules)}\n\nToday is ${today0} (UTC). The signed-in person is ${auth.email || auth.userId}.`,
         })
         usage.input += r.usage.input
         usage.output += r.usage.output
@@ -602,7 +610,10 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
         return
       }
       // Turns another model family made are read as text; Claude's own go back unchanged.
-      const messages = migrateSearchBlocks(closeDanglingCalls(toClaudeMessages([...history, userTurn])))
+      const messages = textifyForeignServerCalls(
+        migrateSearchBlocks(closeDanglingCalls(toClaudeMessages([...history, userTurn]))),
+        new Set([MCP_NAME, ...conn.active.map((c) => c.serverName)]),
+      )
 
       const client = new Anthropic({ apiKey: claudeKey })
       const today = new Date().toISOString().slice(0, 10)
@@ -624,13 +635,14 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
               output_config: { effort: 'medium' },
               cache_control: { type: 'ephemeral' },
               system: [
-                { type: 'text', text: SYSTEM + catalogBlock(tools) + (browser.connected ? BROWSER_RULE : '') + (github ? githubRule(github) : '') + rulesBlock(rules) },
+                { type: 'text', text: SYSTEM + catalogBlock(tools) + connectorCatalogBlock(conn) + (browser.connected ? BROWSER_RULE : '') + (github ? githubRule(github) : '') + rulesBlock(rules) },
                 { type: 'text', text: `Today is ${today} (UTC). The signed-in person is ${auth.email || auth.userId}.` },
               ],
-              mcp_servers: [{ type: 'url', url: MCP_URL, name: MCP_NAME, authorization_token: token }],
+              mcp_servers: [{ type: 'url', url: MCP_URL, name: MCP_NAME, authorization_token: token }, ...connectorServers(conn)],
               tools: [
                 { type: 'tool_search_tool_regex_20251119', name: 'tool_search_tool_regex' },
                 { type: 'mcp_toolset', mcp_server_name: MCP_NAME, default_config: { defer_loading: true }, configs: { get_graph: { enabled: false }, fetch: { enabled: false } } },
+                ...connectorToolsets(conn),
                 READ_GRAPH,
                 SAVE_MESSAGE_TEXT,
                 ...(browser.connected ? BROWSER_TOOLS : []),
@@ -650,8 +662,9 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
                 const b = ev.content_block
                 if (b.type === 'thinking') send('thinking', {})
                 else if (b.type === 'mcp_tool_use' || b.type === 'server_tool_use') {
-                  open.set(ev.index, { id: b.id, name: b.name, json: '', input: b.input })
-                  names.set(b.id, b.name)
+                  const shown = shownName(b.name, b.server_name)
+                  open.set(ev.index, { id: b.id, name: shown, json: '', input: b.input })
+                  names.set(b.id, shown)
                 } else if (b.type === 'mcp_tool_result') {
                   const text = textOf(b.content)
                   send('tool_result', {

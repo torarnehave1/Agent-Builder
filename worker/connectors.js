@@ -1,0 +1,552 @@
+// connectors.js — remote MCP servers a person connects to their own account (architect, 2026-12-03).
+//
+// What: the same thing as a connector in Claude. The person signs in at the service (Dropbox first),
+// we keep their OAuth tokens, and /converse hands the service's MCP server to the model next to the
+// VEGR.AI server (Anthropic's MCP connector: one more mcp_servers entry + its own mcp_toolset).
+//
+// Decision A (architect, 2026-12-03): READ ONLY. The MCP connector runs the calls at Anthropic, so no
+// Yes/No can stop a write before it happens. Two locks hold that:
+//   1. only tools the server itself marks readOnlyHint:true are enabled (allowlist; a tool with no
+//      annotation stays off), and
+//   2. only read scopes are asked for at sign-in, so the service refuses a write even if a tool slipped
+//      through.
+//
+// Protocol (MCP authorization spec): the server's 401 names its protected-resource metadata (RFC 9728),
+// that names the authorization server, whose metadata (RFC 8414) gives the endpoints. VEGR.AI registers
+// itself there once per service (Dynamic Client Registration, RFC 7591) as a public client, and every
+// sign-in uses PKCE S256 with a random state kept here on the server (never a userId in the URL).
+//
+// Storage: tokens are encrypted at rest (AES-GCM, key derived by HKDF from INTERNAL_SHARED_SECRET for
+// this purpose only). Nothing here logs a token.
+
+export const CALLBACK_PATH = '/connectors/callback'
+export const PENDING_TTL_MS = 10 * 60_000
+export const TOOLS_TTL_MS = 10 * 60_000
+const REFRESH_MARGIN_MS = 2 * 60_000
+const PROTOCOL_VERSION = '2025-06-18'
+const CLIENT_INFO = { name: 'vegr-ai', version: '1.0.0' }
+
+export const CONNECTORS = {
+  dropbox: {
+    id: 'dropbox',
+    label: 'Dropbox',
+    serverName: 'dropbox',
+    mcpUrl: 'https://mcp.dropbox.com/mcp',
+    // Read scopes only (decision A). Dropbox lists these in its protected-resource metadata.
+    scopes: ['account_info.read', 'files.metadata.read', 'files.content.read', 'sharing.read', 'file_requests.read'],
+    // Dropbox gives a refresh token only for offline access.
+    authorizeParams: { token_access_type: 'offline' },
+    // Read-only tool whose answer names the account; shown as "Koblet til som …".
+    whoAmITool: 'who_am_i',
+  },
+}
+
+export class ConnectorError extends Error {
+  constructor(message, code = 'connector_error') {
+    super(message)
+    this.code = code
+  }
+}
+
+// ── small helpers ─────────────────────────────────────────────────────────
+const enc = new TextEncoder()
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
+export const b64url = (buf) => b64(buf).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const randomToken = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)))
+
+export async function pkcePair() {
+  const verifier = randomToken(32)
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', enc.encode(verifier)))
+  return { verifier, challenge }
+}
+
+async function tokenKey(env) {
+  if (!env.INTERNAL_SHARED_SECRET) throw new ConnectorError('INTERNAL_SHARED_SECRET is not configured.', 'config')
+  const base = await crypto.subtle.importKey('raw', enc.encode(env.INTERNAL_SHARED_SECRET), 'HKDF', false, ['deriveKey'])
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: enc.encode('mcp-connector-tokens-v1') },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
+  )
+}
+export async function seal(env, value) {
+  const key = await tokenKey(env)
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(value)))
+  return { iv: b64(iv), ciphertext: b64(data) }
+}
+export async function unseal(env, row) {
+  const key = await tokenKey(env)
+  const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(row.iv) }, key, unb64(row.ciphertext))
+  return JSON.parse(new TextDecoder().decode(data))
+}
+
+/** Where the callback may send the browser back to: a vegr.ai or vegvisr.org page (localhost while developing). */
+export function safeReturnTo(raw) {
+  if (!raw || typeof raw !== 'string') return null
+  try {
+    const u = new URL(raw)
+    if (!/^https?:$/.test(u.protocol)) return null
+    if (!/^(?:localhost|127\.0\.0\.1|(?:[\w-]+\.)*vegvisr\.org|(?:[\w-]+\.)*vegr\.ai)$/i.test(u.hostname)) return null
+    if (u.protocol === 'http:' && !/^(?:localhost|127\.0\.0\.1)$/.test(u.hostname)) return null
+    return u.toString()
+  } catch { return null }
+}
+
+export function redirectUri(env) {
+  return `${(env.AGENT_PUBLIC_ORIGIN || 'https://agent.vegvisr.org').replace(/\/+$/, '')}${CALLBACK_PATH}`
+}
+
+// ── schema ────────────────────────────────────────────────────────────────
+let tablesReady = false
+export async function ensureTables(db) {
+  if (tablesReady) return
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS mcp_connector_clients (
+       connector_id TEXT PRIMARY KEY, redirect_uri TEXT NOT NULL, client_id TEXT NOT NULL,
+       secret_iv TEXT, secret_ct TEXT,
+       authorization_endpoint TEXT NOT NULL, token_endpoint TEXT NOT NULL, revocation_endpoint TEXT,
+       resource TEXT NOT NULL, registered_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+  ).run()
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS mcp_oauth_pending (
+       state TEXT PRIMARY KEY, user_id TEXT NOT NULL, connector_id TEXT NOT NULL,
+       code_verifier TEXT NOT NULL, return_to TEXT, created_at INTEGER NOT NULL)`,
+  ).run()
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS mcp_connections (
+       user_id TEXT NOT NULL, connector_id TEXT NOT NULL, iv TEXT NOT NULL, ciphertext TEXT NOT NULL,
+       account_label TEXT, status TEXT NOT NULL DEFAULT 'ok',
+       connected_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+       PRIMARY KEY (user_id, connector_id))`,
+  ).run()
+  tablesReady = true
+}
+
+// ── discovery + registration ─────────────────────────────────────────────
+export function parseResourceMetadataUrl(wwwAuthenticate) {
+  const m = /resource_metadata="([^"]+)"/i.exec(wwwAuthenticate || '')
+  return m ? m[1] : null
+}
+
+async function getJson(fetchFn, url) {
+  const r = await fetchFn(url, { headers: { Accept: 'application/json' } })
+  if (!r.ok) throw new ConnectorError(`${url} answered HTTP ${r.status}`, 'discovery')
+  return r.json()
+}
+
+/** The authorization server's endpoints for an MCP server, found the way the MCP spec describes. */
+export async function discover(fetchFn, mcpUrl) {
+  const probe = await fetchFn(mcpUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO } }),
+  })
+  let prmUrl = parseResourceMetadataUrl(probe.headers.get('www-authenticate'))
+  if (!prmUrl) {
+    const u = new URL(mcpUrl)
+    prmUrl = `${u.origin}/.well-known/oauth-protected-resource${u.pathname === '/' ? '' : u.pathname}`
+  }
+  const prm = await getJson(fetchFn, prmUrl)
+  const issuer = Array.isArray(prm.authorization_servers) ? prm.authorization_servers[0] : null
+  if (!issuer || !/^https:\/\//.test(issuer)) throw new ConnectorError('The server names no https authorization server.', 'discovery')
+  const iu = new URL(issuer)
+  const suffix = iu.pathname === '/' ? '' : iu.pathname.replace(/\/+$/, '')
+  let as = null
+  for (const wk of ['oauth-authorization-server', 'openid-configuration']) {
+    try {
+      as = await getJson(fetchFn, `${iu.origin}/.well-known/${wk}${suffix}`)
+      if (as?.authorization_endpoint && as?.token_endpoint) break
+    } catch { as = null }
+  }
+  if (!as?.authorization_endpoint || !as?.token_endpoint) throw new ConnectorError('No authorization server metadata found.', 'discovery')
+  if (!as.registration_endpoint) throw new ConnectorError('The authorization server does not accept new clients (no registration endpoint).', 'discovery')
+  const methods = as.code_challenge_methods_supported
+  if (Array.isArray(methods) && !methods.includes('S256')) throw new ConnectorError('The authorization server does not support PKCE S256.', 'discovery')
+  return {
+    resource: prm.resource || mcpUrl,
+    authorizationEndpoint: as.authorization_endpoint,
+    tokenEndpoint: as.token_endpoint,
+    registrationEndpoint: as.registration_endpoint,
+    revocationEndpoint: as.revocation_endpoint || null,
+  }
+}
+
+/** VEGR.AI's client at the service: registered once, reused by every person. */
+export async function ensureClient(env, connector, deps = {}) {
+  const fetchFn = deps.fetch || fetch
+  await ensureTables(env.DB)
+  const redirect = redirectUri(env)
+  const row = await env.DB.prepare('SELECT * FROM mcp_connector_clients WHERE connector_id = ?').bind(connector.id).first()
+  if (row && row.redirect_uri === redirect) {
+    const secret = row.secret_ct ? await unseal(env, { iv: row.secret_iv, ciphertext: row.secret_ct }) : null
+    return { ...row, client_secret: secret }
+  }
+  const d = await discover(fetchFn, connector.mcpUrl)
+  const res = await fetchFn(d.registrationEndpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      client_name: 'VEGR.AI',
+      client_uri: 'https://vegr.ai',
+      redirect_uris: [redirect],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+      scope: connector.scopes.join(' '),
+    }),
+  })
+  const reg = await res.json().catch(() => ({}))
+  if (!res.ok || !reg.client_id) {
+    throw new ConnectorError(`Registration at ${connector.label} failed: HTTP ${res.status} ${reg.error_description || reg.error || ''}`.trim(), 'registration')
+  }
+  const sealed = reg.client_secret ? await seal(env, reg.client_secret) : null
+  await env.DB.prepare(
+    `INSERT INTO mcp_connector_clients (connector_id, redirect_uri, client_id, secret_iv, secret_ct, authorization_endpoint, token_endpoint, revocation_endpoint, resource, registered_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP)
+     ON CONFLICT(connector_id) DO UPDATE SET redirect_uri = ?2, client_id = ?3, secret_iv = ?4, secret_ct = ?5,
+       authorization_endpoint = ?6, token_endpoint = ?7, revocation_endpoint = ?8, resource = ?9, registered_at = CURRENT_TIMESTAMP`,
+  ).bind(connector.id, redirect, reg.client_id, sealed?.iv || null, sealed?.ciphertext || null,
+    d.authorizationEndpoint, d.tokenEndpoint, d.revocationEndpoint, d.resource).run()
+  return {
+    connector_id: connector.id, redirect_uri: redirect, client_id: reg.client_id, client_secret: reg.client_secret || null,
+    authorization_endpoint: d.authorizationEndpoint, token_endpoint: d.tokenEndpoint,
+    revocation_endpoint: d.revocationEndpoint, resource: d.resource,
+  }
+}
+
+// ── sign-in ───────────────────────────────────────────────────────────────
+/** Step 1: returns the URL the browser goes to. The state and PKCE verifier stay here. */
+export async function startConnect(env, userId, connectorId, returnTo, deps = {}) {
+  const connector = CONNECTORS[connectorId]
+  if (!connector) throw new ConnectorError(`Unknown connector "${connectorId}".`, 'unknown')
+  const client = await ensureClient(env, connector, deps)
+  const now = deps.now ? deps.now() : Date.now()
+  await env.DB.prepare('DELETE FROM mcp_oauth_pending WHERE created_at < ?').bind(now - PENDING_TTL_MS).run()
+  const state = randomToken(32)
+  const { verifier, challenge } = await pkcePair()
+  await env.DB.prepare('INSERT INTO mcp_oauth_pending (state, user_id, connector_id, code_verifier, return_to, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(state, userId, connector.id, verifier, safeReturnTo(returnTo), now).run()
+  const u = new URL(client.authorization_endpoint)
+  const p = {
+    response_type: 'code',
+    client_id: client.client_id,
+    redirect_uri: client.redirect_uri,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state,
+    scope: connector.scopes.join(' '),
+    resource: client.resource,
+    ...(connector.authorizeParams || {}),
+  }
+  for (const [k, v] of Object.entries(p)) u.searchParams.set(k, v)
+  return { authorizeUrl: u.toString() }
+}
+
+async function tokenRequest(fetchFn, client, params) {
+  const body = new URLSearchParams({ ...params, client_id: client.client_id })
+  if (client.client_secret) body.set('client_secret', client.client_secret)
+  const res = await fetchFn(client.token_endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: body.toString(),
+  })
+  const j = await res.json().catch(() => ({}))
+  if (!res.ok || j.error || !j.access_token) {
+    throw new ConnectorError(j.error_description || j.error || `Token endpoint answered HTTP ${res.status}`, j.error || 'token')
+  }
+  return j
+}
+
+const toStored = (j, now, previous = {}) => ({
+  access_token: j.access_token,
+  refresh_token: j.refresh_token || previous.refresh_token || null,
+  expires_at: j.expires_in ? now + Number(j.expires_in) * 1000 : null,
+  scope: j.scope || previous.scope || null,
+})
+
+async function saveTokens(env, userId, connectorId, tokens, accountLabel) {
+  const s = await seal(env, tokens)
+  await env.DB.prepare(
+    `INSERT INTO mcp_connections (user_id, connector_id, iv, ciphertext, account_label, status, connected_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, 'ok', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+     ON CONFLICT(user_id, connector_id) DO UPDATE SET iv = ?3, ciphertext = ?4,
+       account_label = COALESCE(?5, account_label), status = 'ok', updated_at = CURRENT_TIMESTAMP`,
+  ).bind(userId, connectorId, s.iv, s.ciphertext, accountLabel ?? null).run()
+}
+
+/** Step 2: the service sent the browser back with ?code&state (or ?error). */
+export async function finishConnect(env, params, deps = {}) {
+  const fetchFn = deps.fetch || fetch
+  const now = deps.now ? deps.now() : Date.now()
+  await ensureTables(env.DB)
+  const state = params.get('state') || ''
+  const pending = state ? await env.DB.prepare('SELECT * FROM mcp_oauth_pending WHERE state = ?').bind(state).first() : null
+  if (!pending) throw new ConnectorError('This sign-in link is unknown or already used. Start again from Tilkoblinger.', 'state')
+  await env.DB.prepare('DELETE FROM mcp_oauth_pending WHERE state = ?').bind(state).run()
+  const out = { connectorId: pending.connector_id, returnTo: pending.return_to }
+  if (now - Number(pending.created_at) > PENDING_TTL_MS) throw Object.assign(new ConnectorError('The sign-in took more than 10 minutes. Start again.', 'expired'), out)
+  if (params.get('error')) throw Object.assign(new ConnectorError(params.get('error_description') || params.get('error'), params.get('error')), out)
+  const code = params.get('code')
+  if (!code) throw Object.assign(new ConnectorError('The service sent no code.', 'no_code'), out)
+  const connector = CONNECTORS[pending.connector_id]
+  if (!connector) throw Object.assign(new ConnectorError('Unknown connector.', 'unknown'), out)
+  const client = await ensureClient(env, connector, deps)
+  const j = await tokenRequest(fetchFn, client, {
+    grant_type: 'authorization_code', code, redirect_uri: client.redirect_uri,
+    code_verifier: pending.code_verifier, resource: client.resource,
+  })
+  const tokens = toStored(j, now)
+  let label = null
+  if (connector.whoAmITool) {
+    try {
+      const r = await mcpSession(fetchFn, connector.mcpUrl, tokens.access_token, (call) => call('tools/call', { name: connector.whoAmITool, arguments: {} }))
+      label = accountLabelFrom(r)
+    } catch (e) { console.error(`[connectors] ${connector.id} who_am_i failed`, e?.message || e) }
+  }
+  await saveTokens(env, pending.user_id, connector.id, tokens, label)
+  forgetTools(pending.user_id, connector.id)
+  return { ...out, accountLabel: label, userId: pending.user_id }
+}
+
+/** An e-mail address in a who_am_i answer, else nothing. */
+export function accountLabelFrom(result) {
+  const text = [
+    ...(Array.isArray(result?.content) ? result.content.filter((c) => c?.type === 'text').map((c) => c.text) : []),
+    result?.structuredContent ? JSON.stringify(result.structuredContent) : '',
+  ].join('\n')
+  const m = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.exec(text)
+  return m ? m[0].slice(0, 120) : null
+}
+
+// ── tokens in use ─────────────────────────────────────────────────────────
+async function markStatus(env, userId, connectorId, status) {
+  await env.DB.prepare("UPDATE mcp_connections SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND connector_id = ?")
+    .bind(status, userId, connectorId).run()
+}
+
+/** A valid access token, refreshed when it is about to expire. null = the person must connect again. */
+export async function getAccessToken(env, userId, connectorId, deps = {}, { force = false } = {}) {
+  const fetchFn = deps.fetch || fetch
+  const now = deps.now ? deps.now() : Date.now()
+  await ensureTables(env.DB)
+  const row = await env.DB.prepare('SELECT * FROM mcp_connections WHERE user_id = ? AND connector_id = ?').bind(userId, connectorId).first()
+  if (!row || row.status !== 'ok') return null
+  const tokens = await unseal(env, row)
+  const fresh = tokens.expires_at == null || tokens.expires_at - REFRESH_MARGIN_MS > now
+  if (fresh && !force) return tokens.access_token
+  if (!tokens.refresh_token) {
+    await markStatus(env, userId, connectorId, 'expired')
+    return null
+  }
+  const connector = CONNECTORS[connectorId]
+  const client = await ensureClient(env, connector, deps)
+  try {
+    const j = await tokenRequest(fetchFn, client, { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, resource: client.resource })
+    const next = toStored(j, now, tokens)
+    await saveTokens(env, userId, connectorId, next, null)
+    return next.access_token
+  } catch (e) {
+    if (e?.code === 'invalid_grant' || e?.code === 'invalid_client') {
+      await markStatus(env, userId, connectorId, 'expired')
+      return null
+    }
+    throw e
+  }
+}
+
+export async function listConnections(env, userId) {
+  await ensureTables(env.DB)
+  const { results } = await env.DB.prepare('SELECT connector_id, account_label, status, connected_at FROM mcp_connections WHERE user_id = ?').bind(userId).all()
+  const byId = new Map((results || []).map((r) => [r.connector_id, r]))
+  return Object.values(CONNECTORS).map((c) => {
+    const r = byId.get(c.id)
+    return {
+      id: c.id,
+      label: c.label,
+      readOnly: true,
+      connected: !!r && r.status === 'ok',
+      status: r ? r.status : 'none',
+      accountLabel: r?.account_label || null,
+      connectedAt: r?.connected_at || null,
+    }
+  })
+}
+
+export async function disconnect(env, userId, connectorId, deps = {}) {
+  const fetchFn = deps.fetch || fetch
+  await ensureTables(env.DB)
+  const row = await env.DB.prepare('SELECT * FROM mcp_connections WHERE user_id = ? AND connector_id = ?').bind(userId, connectorId).first()
+  if (!row) return { removed: false }
+  const connector = CONNECTORS[connectorId]
+  try {
+    const tokens = await unseal(env, row)
+    const client = connector ? await env.DB.prepare('SELECT * FROM mcp_connector_clients WHERE connector_id = ?').bind(connectorId).first() : null
+    if (client?.revocation_endpoint) {
+      for (const t of [tokens.refresh_token, tokens.access_token].filter(Boolean)) {
+        await fetchFn(client.revocation_endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ token: t, client_id: client.client_id }).toString(),
+        }).catch(() => {})
+      }
+    }
+  } catch (e) { console.error(`[connectors] revoke ${connectorId} failed`, e?.message || e) }
+  await env.DB.prepare('DELETE FROM mcp_connections WHERE user_id = ? AND connector_id = ?').bind(userId, connectorId).run()
+  forgetTools(userId, connectorId)
+  return { removed: true }
+}
+
+// ── a minimal MCP client (Streamable HTTP) ───────────────────────────────
+export function parseSse(text) {
+  const out = []
+  for (const block of String(text || '').split(/\r?\n\r?\n/)) {
+    const data = block.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, '')).join('\n')
+    if (!data) continue
+    try { out.push(JSON.parse(data)) } catch { /* not JSON */ }
+  }
+  return out
+}
+
+async function rpc(fetchFn, url, headers, msg) {
+  const res = await fetchFn(url, { method: 'POST', headers, body: JSON.stringify(msg) })
+  if (res.status === 401 || res.status === 403) throw new ConnectorError(`MCP server answered HTTP ${res.status}`, 'unauthorized')
+  const text = await res.text()
+  if (!res.ok) throw new ConnectorError(`MCP server answered HTTP ${res.status}: ${text.slice(0, 200)}`, 'mcp_http')
+  const ct = res.headers.get('content-type') || ''
+  let msgs
+  try { msgs = ct.includes('text/event-stream') ? parseSse(text) : [JSON.parse(text)] } catch { msgs = [] }
+  const hit = msgs.flat().find((m) => m && m.id === msg.id)
+  if (!hit) throw new ConnectorError('MCP server sent no answer to the request.', 'mcp_protocol')
+  if (hit.error) throw new ConnectorError(`MCP error: ${hit.error.message || JSON.stringify(hit.error)}`, 'mcp_error')
+  return { result: hit.result, sessionId: res.headers.get('mcp-session-id') }
+}
+
+/** Opens one MCP session, runs `work(call)`, closes it. */
+export async function mcpSession(fetchFn, url, token, work) {
+  const base = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` }
+  const init = await rpc(fetchFn, url, base, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO } })
+  const headers = {
+    ...base,
+    'MCP-Protocol-Version': init.result?.protocolVersion || PROTOCOL_VERSION,
+    ...(init.sessionId ? { 'Mcp-Session-Id': init.sessionId } : {}),
+  }
+  await fetchFn(url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) }).catch(() => {})
+  let id = 1
+  try {
+    return await work(async (method, params) => (await rpc(fetchFn, url, headers, { jsonrpc: '2.0', id: ++id, method, params })).result)
+  } finally {
+    if (init.sessionId) fetchFn(url, { method: 'DELETE', headers }).catch(() => {})
+  }
+}
+
+export async function listServerTools(fetchFn, url, token) {
+  return mcpSession(fetchFn, url, token, async (call) => {
+    const all = []
+    let cursor
+    for (let page = 0; page < 5; page++) {
+      const r = await call('tools/list', cursor ? { cursor } : {})
+      all.push(...(Array.isArray(r?.tools) ? r.tools : []))
+      cursor = r?.nextCursor
+      if (!cursor) break
+    }
+    return all
+  })
+}
+
+/** Decision A: only what the server itself marks read-only. No annotation = off. */
+export const readOnlyTools = (tools) => (Array.isArray(tools) ? tools : []).filter((t) => t?.name && t?.annotations?.readOnlyHint === true)
+
+const shortLine = (d) => {
+  const first = String(d || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/)[0] || ''
+  return first.length > 110 ? first.slice(0, 107) + '…' : first
+}
+
+// ── what /converse uses ──────────────────────────────────────────────────
+const toolsCache = new Map() // `${userId}:${connectorId}` -> { at, tools }
+function forgetTools(userId, connectorId) { toolsCache.delete(`${userId}:${connectorId}`) }
+
+/**
+ * The person's connected services for this turn: { active: [{id, label, serverName, url, token, tools}],
+ * problems: [{id, label, reason}] }. A service that cannot be reached is left out and named in problems,
+ * so the turn still runs.
+ */
+export async function loadActiveConnectors(env, userId, deps = {}) {
+  const fetchFn = deps.fetch || fetch
+  const now = deps.now ? deps.now() : Date.now()
+  const active = []
+  const problems = []
+  let rows = []
+  try {
+    await ensureTables(env.DB)
+    rows = (await env.DB.prepare('SELECT connector_id, status FROM mcp_connections WHERE user_id = ?').bind(userId).all()).results || []
+  } catch (e) {
+    console.error('[connectors] list failed', e?.message || e)
+    return { active, problems }
+  }
+  for (const row of rows) {
+    const c = CONNECTORS[row.connector_id]
+    if (!c) continue
+    if (row.status !== 'ok') { problems.push({ id: c.id, label: c.label, reason: 'expired' }); continue }
+    try {
+      let token = await getAccessToken(env, userId, c.id, deps)
+      if (!token) { problems.push({ id: c.id, label: c.label, reason: 'expired' }); continue }
+      const key = `${userId}:${c.id}`
+      let hit = toolsCache.get(key)
+      if (!hit || now - hit.at > TOOLS_TTL_MS) {
+        let tools
+        try {
+          tools = await listServerTools(fetchFn, c.mcpUrl, token)
+        } catch (e) {
+          if (e?.code !== 'unauthorized') throw e
+          token = await getAccessToken(env, userId, c.id, deps, { force: true })
+          if (!token) { problems.push({ id: c.id, label: c.label, reason: 'expired' }); continue }
+          tools = await listServerTools(fetchFn, c.mcpUrl, token)
+        }
+        hit = { at: now, tools: readOnlyTools(tools).map((t) => ({ name: t.name, line: shortLine(t.description) })) }
+        toolsCache.set(key, hit)
+      }
+      if (!hit.tools.length) { problems.push({ id: c.id, label: c.label, reason: 'no_read_tools' }); continue }
+      active.push({ id: c.id, label: c.label, serverName: c.serverName, url: c.mcpUrl, token, tools: hit.tools })
+    } catch (e) {
+      console.error(`[connectors] ${c.id} unavailable`, e?.message || e)
+      problems.push({ id: c.id, label: c.label, reason: 'unreachable' })
+    }
+  }
+  return { active, problems }
+}
+
+export const connectorServers = (conn) =>
+  conn.active.map((c) => ({ type: 'url', url: c.url, name: c.serverName, authorization_token: c.token }))
+
+/** Allowlist: everything off, then each read-only tool on (defer_loading comes from default_config). */
+export const connectorToolsets = (conn) =>
+  conn.active.map((c) => ({
+    type: 'mcp_toolset',
+    mcp_server_name: c.serverName,
+    default_config: { enabled: false, defer_loading: true },
+    configs: Object.fromEntries(c.tools.map((t) => [t.name, { enabled: true }])),
+  }))
+
+const PROBLEM_TEXT = {
+  expired: 'the connection has expired: tell the person to connect it again under My keys → Tilkoblinger (vegr.ai/?view=keys)',
+  unreachable: 'the service could not be reached this turn: say so if the person asks for it',
+  no_read_tools: 'the service offers no read-only tools',
+}
+
+export function connectorCatalogBlock(conn) {
+  if (!conn.active.length && !conn.problems.length) return ''
+  let s = '\n\nConnected services — the person\'s own accounts at other services, connected by them. READ ONLY in VEGR.AI: only reading tools are enabled and only read access was granted. If the person asks to change, move, delete, share, upload or create something there, say that the connection is read-only in VEGR.AI for now; do not try another way.'
+  for (const c of conn.active) {
+    s += `\n\n${c.label} (MCP server "${c.serverName}"), ${c.tools.length} tools. Load one by its exact name with the tool search, e.g. ^(${c.serverName}_)?${c.tools[0].name}$. When a ${c.label} tool and a VEGR.AI tool share a name, use the one from "${c.serverName}" for ${c.label} content.\n`
+    s += c.tools.map((t) => `- ${t.name}${t.line ? `: ${t.line}` : ''}`).join('\n')
+  }
+  for (const p of conn.problems) s += `\n\n${p.label}: ${PROBLEM_TEXT[p.reason] || p.reason}.`
+  return s
+}
+
+/** For models other than Claude: connectors run through Anthropic's MCP connector, so they are not here. */
+export function connectorCompatNote(conn) {
+  if (!conn.active.length) return ''
+  return `\n\nThe person has connected ${conn.active.map((c) => c.label).join(', ')}, but connected services work only with the Claude models in this chat. If they ask for it, tell them to switch the model to a Claude model.`
+}

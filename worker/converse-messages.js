@@ -102,3 +102,37 @@ export function pickMessageText(messages, { contains, from, to } = {}) {
   if (!part) return { error: 'That part of the message is empty.' }
   return { text: part }
 }
+
+// Connectors (2026-12-03): a conversation may hold calls to a service the person has since
+// disconnected (mcp_tool_use with server_name "dropbox"). The API needs every server named in the
+// history to be in mcp_servers, and a disconnected one cannot be, so those calls and their results
+// become plain text that says what was read. Calls to servers that are connected stay as they are.
+const textOf = (content) =>
+  typeof content === 'string'
+    ? content
+    : (Array.isArray(content) ? content : []).filter((b) => b && b.type === 'text').map((b) => b.text).join('\n')
+
+export function textifyForeignServerCalls(messages, serverNames) {
+  const known = serverNames instanceof Set ? serverNames : new Set(serverNames)
+  const foreign = new Map() // call id -> "server.tool"
+  for (const m of messages) {
+    if (m?.role !== 'assistant' || !Array.isArray(m.content)) continue
+    for (const b of m.content) if (b?.type === 'mcp_tool_use' && b.server_name && !known.has(b.server_name)) foreign.set(b.id, `${b.server_name}.${b.name}`)
+  }
+  if (!foreign.size) return messages
+  return messages.map((m) => {
+    if (m?.role !== 'assistant' || !Array.isArray(m.content)) return m
+    if (!m.content.some((b) => (b?.type === 'mcp_tool_use' && foreign.has(b.id)) || (b?.type === 'mcp_tool_result' && foreign.has(b.tool_use_id)))) return m
+    const content = m.content.map((b) => {
+      if (b?.type === 'mcp_tool_use' && foreign.has(b.id)) {
+        return { type: 'text', text: `[Earlier call to ${foreign.get(b.id)} with ${JSON.stringify(b.input || {}).slice(0, 500)} — that service is not connected now.]` }
+      }
+      if (b?.type === 'mcp_tool_result' && foreign.has(b.tool_use_id)) {
+        const t = textOf(b.content)
+        return { type: 'text', text: `[Result of ${foreign.get(b.tool_use_id)}${b.is_error ? ' — FAILED' : ''}]\n${t.length > 4000 ? t.slice(0, 4000) + '…' : t}` }
+      }
+      return b
+    })
+    return { ...m, content }
+  })
+}

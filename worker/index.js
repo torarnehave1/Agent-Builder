@@ -27,6 +27,7 @@ import { routeAgentRequest } from 'agents'
 import { VegvisrAgent } from './agent.js'
 import { buildFancyElement, buildSectionElement, buildWNoteElement, buildQuoteElement, buildHeaderImage, buildLeftsideImage, buildRightsideImage, buildYoutubeEmbed, extractYoutubeVideoId, imgixUrl, askGemmaSlot, sanitizeTitle } from './element-builders.js'
 import { buildCorsHeaders, applyCorsHeaders, resolveAuthorizedCaller, resolveAuthorizedCallerWithCredentials } from './auth.js'
+import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, listConnections, startConnect, finishConnect, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
 import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js'
 import { handleConverse, handleConverseTurns, handleConverseUsage } from './converse.js'
 import { handleWorldCustomer } from './world-customer.js'
@@ -737,6 +738,57 @@ export default {
         }
         await setGithubReadOnly(env, auth.userId, !!body.readOnly)
         return new Response(JSON.stringify({ success: true, readOnly: !!body.readOnly }), { headers: corsHeaders })
+      }
+
+      // ── Connectors (2026-12-03): the person's own remote MCP services (Dropbox …), read only. ──
+      // See connectors.js. The login token travels in a header or a POST body, never in a URL.
+      if (pathname === '/connectors' && request.method === 'GET') {
+        const tok = (request.headers.get('X-API-Token') || '').trim()
+        const auth = tok ? await resolveAuthorizedCallerWithCredentials({ authToken: tok }, env) : await resolveAuthorizedCaller(request, env)
+        if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized — send X-API-Token.' }), { status: 401, headers: corsHeaders })
+        return new Response(JSON.stringify({ connectors: await listConnections(env, auth.userId) }), { headers: corsHeaders })
+      }
+
+      if (pathname === '/connectors/start' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        const auth = body.authToken
+          ? await resolveAuthorizedCallerWithCredentials({ authToken: body.authToken }, env)
+          : await resolveAuthorizedCaller(request, env)
+        if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: corsHeaders })
+        try {
+          const r = await startConnect(env, auth.userId, String(body.connector || ''), body.returnTo)
+          return new Response(JSON.stringify(r), { headers: corsHeaders })
+        } catch (err) {
+          console.error('[/connectors/start] failed', err?.message || err)
+          const status = err?.code === 'unknown' ? 404 : 502
+          return new Response(JSON.stringify({ error: err?.message || String(err), code: err?.code }), { status, headers: corsHeaders })
+        }
+      }
+
+      if (pathname === CONNECTOR_CALLBACK_PATH && request.method === 'GET') {
+        let back
+        try {
+          const r = await finishConnect(env, url.searchParams)
+          back = new URL(r.returnTo || 'https://vegr.ai/?view=keys')
+          back.searchParams.set('connector', r.connectorId)
+          back.searchParams.set('connected', '1')
+        } catch (err) {
+          console.error('[/connectors/callback] failed', err?.code, err?.message || err)
+          back = new URL(safeConnectorReturnTo(err?.returnTo) || 'https://vegr.ai/?view=keys')
+          if (err?.connectorId) back.searchParams.set('connector', err.connectorId)
+          back.searchParams.set('connectError', String(err?.message || 'The connection failed.').slice(0, 300))
+        }
+        return Response.redirect(back.toString(), 302)
+      }
+
+      if (pathname === '/connectors/disconnect' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        const auth = body.authToken
+          ? await resolveAuthorizedCallerWithCredentials({ authToken: body.authToken }, env)
+          : await resolveAuthorizedCaller(request, env)
+        if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: corsHeaders })
+        const r = await disconnectConnector(env, auth.userId, String(body.connector || ''))
+        return new Response(JSON.stringify({ success: true, ...r }), { headers: corsHeaders })
       }
 
       // GET /github/oauth/start — top-level browser redirect to GitHub's authorize page.
