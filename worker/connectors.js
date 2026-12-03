@@ -576,7 +576,7 @@ export const connectorToolsets = (conn) =>
   }))
 
 const PROBLEM_TEXT = {
-  expired: 'the connection has expired: tell the person to connect it again under My keys → Tilkoblinger (vegr.ai/?view=keys)',
+  expired: 'the connection has expired: tell the person to connect it again under Tilkoblinger (vegr.ai/?view=connections)',
   unreachable: 'the service could not be reached this turn: say so if the person asks for it',
   no_read_tools: 'the service offers no read-only tools',
 }

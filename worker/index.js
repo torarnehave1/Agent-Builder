@@ -769,12 +769,12 @@ export default {
         let back
         try {
           const r = await finishConnect(env, url.searchParams)
-          back = new URL(r.returnTo || 'https://vegr.ai/?view=keys')
+          back = new URL(r.returnTo || 'https://vegr.ai/?view=connections')
           back.searchParams.set('connector', r.connectorId)
           back.searchParams.set('connected', '1')
         } catch (err) {
           console.error('[/connectors/callback] failed', err?.code, err?.message || err)
-          back = new URL(safeConnectorReturnTo(err?.returnTo) || 'https://vegr.ai/?view=keys')
+          back = new URL(safeConnectorReturnTo(err?.returnTo) || 'https://vegr.ai/?view=connections')
           if (err?.connectorId) back.searchParams.set('connector', err.connectorId)
           back.searchParams.set('connectError', String(err?.message || 'The connection failed.').slice(0, 300))
         }
@@ -805,7 +805,7 @@ export default {
           return new Response('Not signed in to Agent-Builder.', { status: 401 })
         }
         // state carries the userId so the callback (a separate request) knows who to attach the token to,
-        // and returnTo (2026-12-03) the page to come back to: vegr.ai connects GitHub from My keys.
+        // and returnTo (2026-12-03) the page to come back to: vegr.ai connects GitHub from Tilkoblinger.
         const returnTo = githubReturnTo(url.searchParams.get('returnTo'))
         const state = btoa(JSON.stringify({ userId: auth.userId, ts: Date.now(), ...(returnTo ? { returnTo } : {}) }))
         return Response.redirect(buildGithubAuthorizeUrl(env, state), 302)

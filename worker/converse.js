@@ -333,7 +333,7 @@ const BROWSER_RULE = `\n- To read a web page, or to search the internet when per
 
 // ── GitHub tools (2026-12-03) ────────────────────────────────────────────
 // The person's own repos, through the GitHub connection they made (Agent-Builder Settings or
-// vegr.ai My keys → GitHub). Offered only when that connection exists; the same executors as
+// vegr.ai Tilkoblinger → GitHub). Offered only when that connection exists; the same executors as
 // /chat run them as the signed-in person, so the read-only switch and confirmed:true still gate
 // every write.
 const GITHUB_TOOLS = TOOL_DEFINITIONS.filter((t) => t.name.startsWith('github_'))
