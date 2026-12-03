@@ -3430,13 +3430,15 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'list_contacts',
-    description: 'List contacts from the contacts table. Supports filtering by label/tag and pagination.',
+    description: 'List contacts from the contacts table. Supports filtering by label/tag, by the date a contact was added (createdFrom/createdTo, newest first, `total` is the true count in that window) and pagination. Each contact\'s `_created_at` is when it was written to the table — a bulk import shows the import date.',
     input_schema: {
       type: 'object',
       properties: {
         limit: { type: 'number', description: 'Max results (default 50)' },
         offset: { type: 'number', description: 'Pagination offset' },
-        label: { type: 'string', description: 'Filter by label/tag value' }
+        label: { type: 'string', description: 'Filter by label/tag value' },
+        createdFrom: { type: 'string', description: 'Only contacts added on or after this date, YYYY-MM-DD (UTC)' },
+        createdTo: { type: 'string', description: 'Only contacts added on or before this date, YYYY-MM-DD (UTC, whole day included)' }
       },
       required: []
     }

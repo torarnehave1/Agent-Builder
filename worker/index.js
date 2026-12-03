@@ -3394,11 +3394,16 @@ export default {
             labels: parseList(c.labels),
             organization: c.organization || null,
             address: addr ? { street: addr.street || null, postalCode: addr.postalCode || null, city: addr.city || null, country: addr.country || null } : null,
+            // When the row was written to the address book — what "how many did I get in October?" counts.
+            createdAt: c._created_at || null,
           }
         }
         try {
           if (pathname === '/contacts/list') {
-            const r = await executeTool('list_contacts', { userId: callerAuth.userId, label: body.label || undefined, limit, offset: Number(body.offset) || 0 }, env, {})
+            const r = await executeTool('list_contacts', {
+              userId: callerAuth.userId, label: body.label || undefined, limit, offset: Number(body.offset) || 0,
+              createdFrom: body.createdFrom || undefined, createdTo: body.createdTo || undefined,
+            }, env, {})
             const contacts = (Array.isArray(r?.contacts) ? r.contacts : []).map(lean)
             return new Response(JSON.stringify({ success: true, contacts, returned: contacts.length, total: Number(r?.total) || contacts.length }), { headers: corsHeaders })
           }
@@ -3410,7 +3415,8 @@ export default {
           return new Response(JSON.stringify({ success: true, contacts, returned: contacts.length, total: Number(r?.total) || contacts.length }), { headers: corsHeaders })
         } catch (e) {
           // No contacts table for this user is an empty address book, not a server fault.
-          const status = /contact|table/i.test(e.message) ? 404 : 500
+          // A date the caller typed wrong is the caller's to fix.
+          const status = /^Not a date/.test(e.message) ? 400 : /contact|table/i.test(e.message) ? 404 : 500
           return new Response(JSON.stringify({ error: e.message }), { status, headers: corsHeaders })
         }
       }

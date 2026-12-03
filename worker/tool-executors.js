@@ -12148,9 +12148,22 @@ function compactContactLog(l, noteChars = 400) {
 // an ordinary contact, bounded so the search stays cheap for a heavily logged one.
 const SEARCH_AUTO_LOG_LIMIT = 15
 
+// A date bound for list_contacts: 'YYYY-MM-DD' or a full ISO timestamp → ISO string, or null.
+// _created_at is stored as new Date().toISOString(), so ISO strings compare correctly as text.
+function contactDateBound(v, endOfDay) {
+  if (v == null || String(v).trim() === '') return null
+  const s = String(v).trim()
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}Z`) : new Date(s)
+  if (isNaN(d.getTime())) throw new Error(`Not a date: "${s}". Use YYYY-MM-DD.`)
+  return d.toISOString()
+}
+
 async function executeListContacts(input, env) {
   const { limit = 50, offset = 0, label, userId } = input
   const { contactsTableId } = await resolveContactTableIds(userId, env)
+  const from = contactDateBound(input.createdFrom, false)
+  const to = contactDateBound(input.createdTo, true)
+  if (from || to) return listContactsCreatedBetween(env, contactsTableId, { from, to, label, limit, offset })
   const body = { tableId: contactsTableId, limit, offset, orderBy: 'full_name', order: 'asc' }
   // labels is a JSON array string ('["* myContacts","STILLEROM"]'), so `where: { labels }` was an
   // equality test against the whole array and never matched anything (found 2026-10-15). Match
@@ -12166,6 +12179,38 @@ async function executeListContacts(input, env) {
     })
   }
   return { contacts, total: data.total }
+}
+
+// Contacts added to the address book between two dates (by _created_at, the moment the row was
+// written). drizzle /query has no range filter, so this walks the table NEWEST FIRST and stops at
+// the first row older than `from`: every row inside the window is seen, none is hidden by a page
+// boundary, and the total is the true count. Asked for: "how many did I get in October?" (2026-12-03).
+async function listContactsCreatedBetween(env, tableId, { from, to, label, limit, offset }) {
+  const PAGE = 1000
+  const want = label ? String(label).toLowerCase() : null
+  const hits = []
+  for (let page = 0; page < 50; page++) {
+    const body = { tableId, limit: PAGE, offset: page * PAGE, orderBy: '_created_at', order: 'desc' }
+    if (label) body.search = { term: JSON.stringify(String(label)), columns: ['labels'] }
+    const data = await drizzleFetch(env, '/query', body)
+    const rows = data.records || data.rows || []
+    let passedFrom = false
+    for (const c of rows) {
+      const at = String(c._created_at || '')
+      if (from && at < from) { passedFrom = true; break }
+      if (to && at > to) continue
+      if (want) {
+        let has = false
+        try { has = JSON.parse(c.labels || '[]').some(l => String(l).toLowerCase() === want) } catch { /* not a list */ }
+        if (!has) continue
+      }
+      hits.push(c)
+    }
+    if (passedFrom || rows.length < PAGE) break
+  }
+  const lim = Math.min(Math.max(Number(limit) || 50, 1), 200)
+  const off = Math.max(Number(offset) || 0, 0)
+  return { contacts: hits.slice(off, off + lim), total: hits.length, createdFrom: from, createdTo: to }
 }
 
 async function executeSearchContacts(input, env) {
