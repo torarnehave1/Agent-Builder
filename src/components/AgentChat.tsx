@@ -1547,8 +1547,12 @@ export default function AgentChat({ userId, userEmail, graphId, onGraphChange, a
       formData.append('language', whisperLanguage);
     }
 
+    // The login token is what lets openai-worker use the person's own OpenAI key; a bare userId
+    // is no longer trusted there (2026-11-30).
+    const apiToken = getApiToken();
     const response = await fetch(AUDIO_ENDPOINT, {
       method: 'POST',
+      headers: apiToken ? { 'X-API-Token': apiToken } : undefined,
       body: formData,
     });
 

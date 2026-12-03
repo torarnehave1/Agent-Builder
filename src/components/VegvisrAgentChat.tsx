@@ -1867,7 +1867,10 @@ export default function VegvisrAgentChat({ userId, model = '@cf/meta/llama-4-sco
     formData.append('model', 'whisper-1');
     formData.append('userId', userId);
     if (!audioAutoDetect && audioLanguage) formData.append('language', audioLanguage);
-    const res = await fetch(AUDIO_ENDPOINT, { method: 'POST', body: formData });
+    // The login token lets openai-worker use the person's own OpenAI key (a bare userId is no
+    // longer trusted there, 2026-11-30).
+    const token = readVegvisrAuthToken();
+    const res = await fetch(AUDIO_ENDPOINT, { method: 'POST', headers: token ? { 'X-API-Token': token } : undefined, body: formData });
     const text = await res.text();
     let parsed: Record<string, unknown> | null = null;
     try { parsed = JSON.parse(text); } catch { /* */ }
