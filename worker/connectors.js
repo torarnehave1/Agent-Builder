@@ -55,6 +55,10 @@ export const CONNECTORS = {
   // revocation) and names no scopes in its metadata, so none are asked for: decision A then rests on
   // lock 1 alone (readOnlyHint allowlist). The company's admin must first turn on "Tripletex MCP (beta)"
   // under Selskap > Mitt abonnement. No whoAmITool until /connectors/tools shows which one names the user.
+  // Probe result 2026-12-04: connected (DCR ok); 297 tools, 168 with readOnlyHint — only those are enabled here.
+  // Decision B (architect 2026-12-04): access is granted as "Read & write" at Tripletex; the connector stays
+  // read only, and orders/invoices/sending go only through tripletex_write (tripletex-write.js), whose Yes/No
+  // approval this worker enforces. First real order created that way on test customer 10086, 2026-12-04.
   tripletex: {
     id: 'tripletex',
     label: 'Tripletex',
