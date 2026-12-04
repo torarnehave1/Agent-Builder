@@ -5364,6 +5364,7 @@ const WORLD_SETUP_GUIDE_STEPS = {
   'step-14-commerce': '14 · Kundedatabase',
   'step-15-media-cdn': '15 · Bilder, video og PDF på cdn.<domene>',
   'step-16-courses': '16 · Kurs og produkter fra Kajabi',
+  'step-17-recordings': '17 · Lydopptak i World-ens egen lagring',
 }
 
 function worldSetupGuide(step = 'step-00-index') {
@@ -5396,6 +5397,7 @@ const WORLD_SETUP_GUIDE_STEP_FOR_TOOL = {
   provision_world_photos: 'step-15-media-cdn',
   create_world_course: 'step-16-courses',
   set_world_course_status: 'step-16-courses',
+  set_realtime_recordings_domain: 'step-17-recordings',
 }
 
 function worldSetupGuideStepFor(toolName, input) {
