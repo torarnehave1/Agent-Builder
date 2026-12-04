@@ -388,6 +388,17 @@ export async function listConnections(env, userId) {
   await ensureTables(env.DB)
   const { results } = await env.DB.prepare('SELECT connector_id, account_label, status, connected_at FROM mcp_connections WHERE user_id = ?').bind(userId).all()
   const byId = new Map((results || []).map((r) => [r.connector_id, r]))
+  // Same service account linked to another VEGR.AI user (2026-12-04): the service links the account
+  // signed in in that browser, so an admin connecting for someone else, or two people on one
+  // computer, links the wrong one. Only a yes/no comes back — never who the other user is.
+  const shared = new Set()
+  for (const r of results || []) {
+    if (!r.account_label) continue
+    const other = await env.DB.prepare(
+      "SELECT 1 AS x FROM mcp_connections WHERE connector_id = ? AND lower(account_label) = lower(?) AND user_id <> ? AND status = 'ok' LIMIT 1",
+    ).bind(r.connector_id, r.account_label, userId).first()
+    if (other) shared.add(r.connector_id)
+  }
   return Object.values(CONNECTORS).map((c) => {
     const r = byId.get(c.id)
     return {
@@ -398,6 +409,7 @@ export async function listConnections(env, userId) {
       status: r ? r.status : 'none',
       accountLabel: r?.account_label || null,
       connectedAt: r?.connected_at || null,
+      linkedElsewhere: shared.has(c.id),
     }
   })
 }

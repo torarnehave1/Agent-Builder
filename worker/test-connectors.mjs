@@ -163,8 +163,25 @@ assert.ok(!row.ciphertext.includes('access-1') && !JSON.stringify(row).includes(
 
 // 3. Status.
 const list = await listConnections(env, 'user-1')
-assert.deepEqual(list.find((c) => c.id === 'dropbox'), { id: 'dropbox', label: 'Dropbox', readOnly: true, connected: true, status: 'ok', accountLabel: 'person@example.com', connectedAt: list[0].connectedAt })
+assert.deepEqual(list.find((c) => c.id === 'dropbox'), { id: 'dropbox', label: 'Dropbox', readOnly: true, connected: true, status: 'ok', accountLabel: 'person@example.com', connectedAt: list[0].connectedAt, linkedElsewhere: false })
 assert.equal((await listConnections(env, 'someone-else'))[0].connected, false, 'another person sees no connection')
+
+// 3b. The same Dropbox account linked to a second VEGR.AI user: both are told, neither learns who.
+{
+  const ins = (u, label, status = 'ok') => env.DB.raw.prepare("INSERT INTO mcp_connections (user_id, connector_id, iv, ciphertext, account_label, status) VALUES (?, 'dropbox', 'iv', 'ct', ?, ?)").run(u, label, status)
+  ins('user-2', 'PERSON@example.com')
+  const one = (await listConnections(env, 'user-1')).find((c) => c.id === 'dropbox')
+  const two = (await listConnections(env, 'user-2')).find((c) => c.id === 'dropbox')
+  assert.equal(one.linkedElsewhere, true, 'user-1 is told the account is linked elsewhere (case ignored)')
+  assert.equal(two.linkedElsewhere, true, 'and so is user-2')
+  assert.ok(!JSON.stringify(one).includes('user-2'), 'the other user is not named')
+  env.DB.raw.prepare("UPDATE mcp_connections SET status = 'expired' WHERE user_id = 'user-2'").run()
+  assert.equal((await listConnections(env, 'user-1')).find((c) => c.id === 'dropbox').linkedElsewhere, false, 'an expired link elsewhere does not count')
+  env.DB.raw.prepare("DELETE FROM mcp_connections WHERE user_id = 'user-2'").run()
+  ins('user-3', 'other@example.com')
+  assert.equal((await listConnections(env, 'user-1')).find((c) => c.id === 'dropbox').linkedElsewhere, false, 'a different account does not count')
+  env.DB.raw.prepare("DELETE FROM mcp_connections WHERE user_id = 'user-3'").run()
+}
 
 // 4. /converse: only read-only tools are enabled; the server gets the person's token.
 const conn = await loadActiveConnectors(env, 'user-1', deps)
