@@ -1,4 +1,4 @@
-// REFERENCE COPY of template:brand-proxy in WORLD_TEMPLATES KV, as deployed 2026-11-08 (graph/API data paths to knowledge/api.vegvisr.org when passing through to the vegvisr.org app; 2026-10-27: World brand fallback brand:<parent> on /branding.json; 2026-10-26: contacts origin added; editor origin 2026-10-15).
+// REFERENCE COPY of template:brand-proxy in WORLD_TEMPLATES KV, as deployed 2026-12-04 (seo.<World domain> passes through to seo-worker, redirects handed to the browser; 2026-11-08: graph/API data paths to knowledge/api.vegvisr.org when passing through to the vegvisr.org app; 2026-10-27: World brand fallback brand:<parent> on /branding.json; 2026-10-26: contacts origin added; editor origin 2026-10-15).
 // The KV key is the SOURCE — deploy_world_proxy reads it, not this file. This copy exists because
 // that template once drifted seven months from any reviewable source, and a change nobody can read
 // is a change nobody can check. Update BOTH when changing the proxy, and keep the KV backup key
@@ -89,7 +89,10 @@ export default {
       editor: env.APP_EDITOR_ORIGIN || 'https://editor.vegvisr.org',
       // contacts.<World domain> serves the Contacts app (2026-10-26); in a World it shows only that
       // World's contact list, stored in the World's own database.
-      contacts: env.APP_CONTACTS_ORIGIN || 'https://contacts.vegvisr.org'
+      contacts: env.APP_CONTACTS_ORIGIN || 'https://contacts.vegvisr.org',
+      // seo.<World domain> serves the World's SEO pages (/graph/<slug>) from seo-worker (2026-12-04).
+      // seo-worker reads x-original-hostname to pick the World's own pages, canonical on this host.
+      seo: env.APP_SEO_ORIGIN || 'https://seo.vegvisr.org'
     };
 
     const url = new URL(request.url);
@@ -483,7 +486,9 @@ export default {
         method: request.method,
         headers,
         body: request.body,
-        redirect: 'follow'
+        // seo-worker answers a visitor with a redirect to the editor, and an old slug with a 301:
+        // those are for the browser to follow, not for this proxy to fetch and serve on seo.<domain>.
+        redirect: targetOrigin === appOrigins.seo ? 'manual' : 'follow'
       });
     } catch (error) {
       return noPage(`Nothing is published at html:${url.hostname}, and the origin ${targetOrigin} could not be reached (${error && error.message ? error.message : 'unknown error'}).`);
