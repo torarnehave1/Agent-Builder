@@ -25,7 +25,7 @@ const MCP = 'https://mcp.tripletex.no'
 const toolCalls = []
 let failNextCall = false
 const SCHEMAS = {
-  execute_order: { type: 'object', properties: { customerName: { type: 'string' }, currency: { type: 'string' }, lines: { type: 'array' }, orderId: { type: 'integer' } }, additionalProperties: {} },
+  execute_order: { type: 'object', properties: { customerName: { type: 'string' }, currency: { type: 'string' }, lines: { type: 'array' }, orderId: { type: 'integer' }, confirm: { type: 'boolean', const: true } }, required: ['confirm'], additionalProperties: {} },
   invoice_order: { type: 'object', properties: { orderId: { type: 'integer' }, invoiceDate: { type: 'string' }, confirm: { type: 'boolean', const: true } }, required: ['orderId', 'confirm'], additionalProperties: {} },
   send_invoice: { type: 'object', properties: { invoiceId: { type: 'integer' }, sendType: { type: 'string' }, confirm: { type: 'boolean', const: true } }, required: ['invoiceId', 'sendType', 'confirm'], additionalProperties: {} },
 }
@@ -106,12 +106,12 @@ r = await runTripletexWrite(env, ctx('t3', 'ja'), { action: 'invoice_order', app
 assert.match(r.text, /already been carried out/)
 assert.equal(toolCalls.length, 1, 'never twice')
 
-// execute_order gets no confirm (Tripletex has none for it)
+// execute_order also gets confirm:true (the live schema requires it; refused without it 2026-12-04)
 r = await runTripletexWrite(env, ctx('t4', 'lag ordre'), { action: 'execute_order', arguments: { customerName: 'Kunde AS', currency: 'NOK', lines: [{ description: 'Konsulent', count: 1 }] } }, deps)
 const id2 = /approvalId: (\S+)/.exec(r.text)[1]
 r = await runTripletexWrite(env, ctx('t5', 'ok'), { action: 'execute_order', approvalId: id2 }, deps)
 assert.equal(r.ok, true)
-assert.equal('confirm' in toolCalls[1].arguments, false)
+assert.equal(toolCalls[1].arguments.confirm, true)
 
 // expired plan
 r = await runTripletexWrite(env, ctx('t6', 'send'), { action: 'send_invoice', arguments: { invoiceId: 7, sendType: 'EMAIL' } }, deps)

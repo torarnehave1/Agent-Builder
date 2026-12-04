@@ -114,7 +114,9 @@ export async function runTripletexWrite(env, ctx, input, deps = {}) {
     // Claimed before the call, so a retry can never send twice.
     const claim = await env.DB.prepare('UPDATE tripletex_pending SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(now, p.id).run()
     if (claim?.meta && claim.meta.changes === 0) return { ok: false, text: 'Not run: this plan is already being carried out. Nothing more was done.' }
-    const args = { ...JSON.parse(p.args), ...(action === 'execute_order' ? {} : { confirm: true }) }
+    // All three Tripletex write tools require confirm:true (execute_order too — the live schema has
+    // required:["confirm"]; leaving it out was refused 2026-12-04). It is set here, never by the model.
+    const args = { ...JSON.parse(p.args), confirm: true }
     try {
       const r = await mcpSession(fetchFn, CONNECTORS.tripletex.mcpUrl, token, (call) => call('tools/call', { name: action, arguments: args }))
       const text = resultText(r)
