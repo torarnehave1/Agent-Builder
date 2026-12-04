@@ -49,7 +49,24 @@ export const CONNECTORS = {
     // with it. Found 2026-12-03: the RFC 7009 call failed silently on every disconnect.
     revoke: 'bearer',
   },
+  // Tripletex MCP (beta), probe phase (architect 2026-12-04, "A, sjekk først"): Superadmin only, so
+  // only the architect's own account connects while we see what the server offers. Tripletex accepts
+  // Dynamic Client Registration (registration_endpoint, token auth "none", PKCE S256, refresh_token,
+  // revocation) and names no scopes in its metadata, so none are asked for: decision A then rests on
+  // lock 1 alone (readOnlyHint allowlist). The company's admin must first turn on "Tripletex MCP (beta)"
+  // under Selskap > Mitt abonnement. No whoAmITool until /connectors/tools shows which one names the user.
+  tripletex: {
+    id: 'tripletex',
+    label: 'Tripletex',
+    serverName: 'tripletex',
+    mcpUrl: 'https://mcp.tripletex.no',
+    scopes: [],
+    superadminOnly: true,
+  },
 }
+
+/** Who may see and connect a connector. superadminOnly = probe phase. */
+export const connectorVisible = (connector, role) => !!connector && (!connector.superadminOnly || role === 'Superadmin')
 
 export class ConnectorError extends Error {
   constructor(message, code = 'connector_error') {
@@ -222,7 +239,7 @@ export async function ensureClient(env, connector, deps = {}) {
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
       token_endpoint_auth_method: 'none',
-      scope: connector.scopes.join(' '),
+      ...(connector.scopes.length ? { scope: connector.scopes.join(' ') } : {}),
     }),
   })
   const reg = await res.json().catch(() => ({}))
@@ -246,9 +263,9 @@ export async function ensureClient(env, connector, deps = {}) {
 
 // ── sign-in ───────────────────────────────────────────────────────────────
 /** Step 1: returns the URL the browser goes to. The state and PKCE verifier stay here. */
-export async function startConnect(env, userId, connectorId, returnTo, deps = {}) {
+export async function startConnect(env, userId, connectorId, returnTo, deps = {}, { role = null } = {}) {
   const connector = CONNECTORS[connectorId]
-  if (!connector) throw new ConnectorError(`Unknown connector "${connectorId}".`, 'unknown')
+  if (!connectorVisible(connector, role)) throw new ConnectorError(`Unknown connector "${connectorId}".`, 'unknown')
   const client = await ensureClient(env, connector, deps)
   const now = deps.now ? deps.now() : Date.now()
   await env.DB.prepare('DELETE FROM mcp_oauth_pending WHERE created_at < ?').bind(now - PENDING_TTL_MS).run()
@@ -264,7 +281,7 @@ export async function startConnect(env, userId, connectorId, returnTo, deps = {}
     code_challenge: challenge,
     code_challenge_method: 'S256',
     state,
-    scope: connector.scopes.join(' '),
+    ...(connector.scopes.length ? { scope: connector.scopes.join(' ') } : {}),
     resource: client.resource,
     ...(connector.authorizeParams || {}),
   }
@@ -384,7 +401,7 @@ export async function getAccessToken(env, userId, connectorId, deps = {}, { forc
   }
 }
 
-export async function listConnections(env, userId) {
+export async function listConnections(env, userId, { role = null } = {}) {
   await ensureTables(env.DB)
   const { results } = await env.DB.prepare('SELECT connector_id, account_label, status, connected_at FROM mcp_connections WHERE user_id = ?').bind(userId).all()
   const byId = new Map((results || []).map((r) => [r.connector_id, r]))
@@ -399,7 +416,7 @@ export async function listConnections(env, userId) {
     ).bind(r.connector_id, r.account_label, userId).first()
     if (other) shared.add(r.connector_id)
   }
-  return Object.values(CONNECTORS).map((c) => {
+  return Object.values(CONNECTORS).filter((c) => connectorVisible(c, role) || byId.has(c.id)).map((c) => {
     const r = byId.get(c.id)
     return {
       id: c.id,
@@ -511,6 +528,27 @@ export async function listServerTools(fetchFn, url, token) {
     }
     return all
   })
+}
+
+/**
+ * Every tool the person's connected server offers, with its annotations and whether decision A
+ * enables it. For checking a new connector before it is opened to everyone (2026-12-04).
+ */
+export async function describeServerTools(env, userId, connectorId, deps = {}) {
+  const fetchFn = deps.fetch || fetch
+  const c = CONNECTORS[connectorId]
+  if (!c) throw new ConnectorError(`Unknown connector "${connectorId}".`, 'unknown')
+  let token = await getAccessToken(env, userId, c.id, deps)
+  if (!token) throw new ConnectorError(`${c.label} is not connected (or has expired).`, 'not_connected')
+  let tools
+  try { tools = await listServerTools(fetchFn, c.mcpUrl, token) } catch (e) {
+    if (e?.code !== 'unauthorized') throw e
+    token = await getAccessToken(env, userId, c.id, deps, { force: true })
+    if (!token) throw new ConnectorError(`${c.label} has expired.`, 'not_connected')
+    tools = await listServerTools(fetchFn, c.mcpUrl, token)
+  }
+  const on = new Set(readOnlyTools(tools).map((t) => t.name))
+  return tools.map((t) => ({ name: t.name, enabled: on.has(t.name), annotations: t.annotations || null, line: shortLine(t.description) }))
 }
 
 /** Decision A: only what the server itself marks read-only. No annotation = off. */

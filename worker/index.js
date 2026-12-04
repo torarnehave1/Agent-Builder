@@ -27,7 +27,7 @@ import { routeAgentRequest } from 'agents'
 import { VegvisrAgent } from './agent.js'
 import { buildFancyElement, buildSectionElement, buildWNoteElement, buildQuoteElement, buildHeaderImage, buildLeftsideImage, buildRightsideImage, buildYoutubeEmbed, extractYoutubeVideoId, imgixUrl, askGemmaSlot, sanitizeTitle } from './element-builders.js'
 import { buildCorsHeaders, applyCorsHeaders, resolveAuthorizedCaller, resolveAuthorizedCallerWithCredentials } from './auth.js'
-import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, listConnections, startConnect, finishConnect, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
+import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, listConnections, describeServerTools, startConnect, finishConnect, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
 import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js'
 import { handleConverse, handleConverseTurns, handleConverseUsage } from './converse.js'
 import { handleWorldCustomer } from './world-customer.js'
@@ -747,7 +747,23 @@ export default {
         const tok = (request.headers.get('X-API-Token') || '').trim()
         const auth = tok ? await resolveAuthorizedCallerWithCredentials({ authToken: tok }, env) : await resolveAuthorizedCaller(request, env)
         if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized — send X-API-Token.' }), { status: 401, headers: corsHeaders })
-        return new Response(JSON.stringify({ connectors: await listConnections(env, auth.userId) }), { headers: corsHeaders })
+        return new Response(JSON.stringify({ connectors: await listConnections(env, auth.userId, { role: auth.role }) }), { headers: corsHeaders })
+      }
+
+      // GET /connectors/tools?connector=<id> — Superadmin: every tool the caller's own connected server
+      // offers, its annotations and whether decision A enables it (checking a new connector, 2026-12-04).
+      if (pathname === '/connectors/tools' && request.method === 'GET') {
+        const tok = (request.headers.get('X-API-Token') || '').trim()
+        const auth = tok ? await resolveAuthorizedCallerWithCredentials({ authToken: tok }, env) : await resolveAuthorizedCaller(request, env)
+        if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized — send X-API-Token.' }), { status: 401, headers: corsHeaders })
+        if (auth.role !== 'Superadmin') return new Response(JSON.stringify({ error: 'Superadmin only.' }), { status: 403, headers: corsHeaders })
+        try {
+          const tools = await describeServerTools(env, auth.userId, String(url.searchParams.get('connector') || ''))
+          return new Response(JSON.stringify({ count: tools.length, enabled: tools.filter((t) => t.enabled).length, tools }), { headers: corsHeaders })
+        } catch (err) {
+          const status = err?.code === 'unknown' ? 404 : err?.code === 'not_connected' ? 409 : 502
+          return new Response(JSON.stringify({ error: err?.message || String(err), code: err?.code }), { status, headers: corsHeaders })
+        }
       }
 
       if (pathname === '/connectors/start' && request.method === 'POST') {
@@ -757,7 +773,7 @@ export default {
           : await resolveAuthorizedCaller(request, env)
         if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: corsHeaders })
         try {
-          const r = await startConnect(env, auth.userId, String(body.connector || ''), body.returnTo)
+          const r = await startConnect(env, auth.userId, String(body.connector || ''), body.returnTo, {}, { role: auth.role })
           return new Response(JSON.stringify(r), { headers: corsHeaders })
         } catch (err) {
           console.error('[/connectors/start] failed', err?.message || err)

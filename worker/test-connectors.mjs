@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   CONNECTORS, startConnect, finishConnect, getAccessToken, listConnections, disconnect,
   loadActiveConnectors, connectorServers, connectorToolsets, connectorCatalogBlock,
-  parseSse, readOnlyTools, safeReturnTo, b64url, accountLabelFrom,
+  parseSse, readOnlyTools, safeReturnTo, b64url, accountLabelFrom, connectorVisible,
 } from './connectors.js'
 import { textifyForeignServerCalls } from './converse-messages.js'
 
@@ -282,6 +282,22 @@ assert.equal(a[0].type, 'thinking', 'thinking stays first')
   const r = await finishConnect(env2, new URLSearchParams({ state: s1, code: 'the-code' }), deps)
   assert.equal(r.userId, 'u2')
   CONNECTORS.dropbox.staticClient = saved
+}
+
+// ── Tripletex probe phase (2026-12-04): Superadmin only, and no empty scope sent ──
+{
+  assert.equal(connectorVisible(CONNECTORS.tripletex, null), false, 'a normal user does not see Tripletex')
+  assert.equal(connectorVisible(CONNECTORS.tripletex, 'Superadmin'), true, 'Superadmin sees Tripletex')
+  assert.equal(connectorVisible(CONNECTORS.dropbox, null), true, 'everyone sees Dropbox')
+  assert.ok(!(await listConnections(env, 'user-1')).some((c) => c.id === 'tripletex'), 'not listed for a normal user')
+  assert.ok((await listConnections(env, 'user-1', { role: 'Superadmin' })).some((c) => c.id === 'tripletex'), 'listed for Superadmin')
+  await assert.rejects(startConnect(env, 'user-1', 'tripletex', null, deps), /Unknown connector/, 'a normal user cannot start it')
+  // Empty scopes: no scope parameter at all (a "scope=" with nothing in it can be refused).
+  const saved = CONNECTORS.dropbox.scopes
+  CONNECTORS.dropbox.scopes = []
+  const u = new URL((await startConnect(env, 'user-1', 'dropbox', null, deps)).authorizeUrl)
+  assert.equal(u.searchParams.has('scope'), false, 'no scope parameter when none are asked for')
+  CONNECTORS.dropbox.scopes = saved
 }
 
 console.log('test-connectors: all passed')
