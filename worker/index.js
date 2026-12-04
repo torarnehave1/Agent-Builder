@@ -758,7 +758,8 @@ export default {
         if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized — send X-API-Token.' }), { status: 401, headers: corsHeaders })
         if (auth.role !== 'Superadmin') return new Response(JSON.stringify({ error: 'Superadmin only.' }), { status: 403, headers: corsHeaders })
         try {
-          const tools = await describeServerTools(env, auth.userId, String(url.searchParams.get('connector') || ''))
+          const full = String(url.searchParams.get('full') || '').split(',').map((x) => x.trim()).filter(Boolean)
+          const tools = await describeServerTools(env, auth.userId, String(url.searchParams.get('connector') || ''), {}, { full })
           return new Response(JSON.stringify({ count: tools.length, enabled: tools.filter((t) => t.enabled).length, tools }), { headers: corsHeaders })
         } catch (err) {
           const status = err?.code === 'unknown' ? 404 : err?.code === 'not_connected' ? 409 : 502

@@ -534,7 +534,7 @@ export async function listServerTools(fetchFn, url, token) {
  * Every tool the person's connected server offers, with its annotations and whether decision A
  * enables it. For checking a new connector before it is opened to everyone (2026-12-04).
  */
-export async function describeServerTools(env, userId, connectorId, deps = {}) {
+export async function describeServerTools(env, userId, connectorId, deps = {}, { full = [] } = {}) {
   const fetchFn = deps.fetch || fetch
   const c = CONNECTORS[connectorId]
   if (!c) throw new ConnectorError(`Unknown connector "${connectorId}".`, 'unknown')
@@ -548,7 +548,11 @@ export async function describeServerTools(env, userId, connectorId, deps = {}) {
     tools = await listServerTools(fetchFn, c.mcpUrl, token)
   }
   const on = new Set(readOnlyTools(tools).map((t) => t.name))
-  return tools.map((t) => ({ name: t.name, enabled: on.has(t.name), annotations: t.annotations || null, line: shortLine(t.description) }))
+  const wanted = new Set(full)
+  return tools.map((t) => ({
+    name: t.name, enabled: on.has(t.name), annotations: t.annotations || null, line: shortLine(t.description),
+    ...(wanted.has(t.name) ? { description: t.description || '', inputSchema: t.inputSchema || null } : {}),
+  }))
 }
 
 /** Decision A: only what the server itself marks read-only. No annotation = off. */
