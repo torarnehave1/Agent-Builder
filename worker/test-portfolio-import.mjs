@@ -26,7 +26,7 @@ function world({ audioBytes = 2000, contentLength, status = 200 } = {}) {
   const json = (body, ok = true, st = 200) => ({ ok, status: st, json: async () => body })
   const env = {
     NORWEGIAN_AUDIO: { fetch: async (url, init) => {
-      seen.uploads.push({ name: init.headers['X-File-Name'], size: init.body.byteLength })
+      seen.uploads.push({ name: init.headers['X-File-Name'], owner: init.headers['X-User-Email'], size: init.body.byteLength })
       return json({ success: true, audioUrl: 'https://audio.example/audio/ts-file.m4a', r2Key: 'audio/ts-file.m4a', size: init.body.byteLength, contentType: 'audio/mp4' })
     } },
     AUDIO_PORTFOLIO: { fetch: async (url, init) => {
@@ -50,6 +50,7 @@ function world({ audioBytes = 2000, contentLength, status = 200 } = {}) {
   check('import: succeeds with a recordingId', r.success === true && r.recordingId === 'rec_new_1', JSON.stringify(r))
   check('import: the file was downloaded once', seen.downloads.length === 1 && seen.downloads[0] === SRC, seen.downloads.join(','))
   check('import: the bytes were uploaded under the safe file name', seen.uploads.length === 1 && seen.uploads[0].name === '2026-11-09_Gruppe.m4a' && seen.uploads[0].size === 2000, JSON.stringify(seen.uploads))
+  check('import: the upload names its owner, so their own bucket can be used (2026-12-04)', seen.uploads[0]?.owner === EMAIL, JSON.stringify(seen.uploads))
   const s = seen.saves[0]
   check('import: registered in the caller\'s own portfolio', seen.saves.length === 1 && s.owner === EMAIL && s.body.userEmail === EMAIL, JSON.stringify(s))
   check('import: the person-facing name is kept', s.body.displayName === '2026-11-09 Gruppe' && s.body.tags.includes('url-import') && s.body.r2Key === 'audio/ts-file.m4a', JSON.stringify(s.body))
@@ -88,7 +89,7 @@ function world({ audioBytes = 2000, contentLength, status = 200 } = {}) {
       if (u.pathname === '/upload/part') {
         const n = Number(u.searchParams.get('partNumber'))
         const body = init.body
-        seen.parts.push({ n, size: body.byteLength, first: body[0], last: body[body.byteLength - 1], key: u.searchParams.get('key'), uploadId: u.searchParams.get('uploadId') })
+        seen.parts.push({ n, owner: u.searchParams.get('userEmail'), size: body.byteLength, first: body[0], last: body[body.byteLength - 1], key: u.searchParams.get('key'), uploadId: u.searchParams.get('uploadId') })
         return json({ success: true, part: { partNumber: n, etag: 'e' + n } })
       }
       if (u.pathname === '/upload/complete') { const b = JSON.parse(init.body); seen.completes.push(b); return json({ success: true, audioUrl: 'https://audio.example/' + b.key, r2Key: b.key, size: b.size, contentType: b.contentType }) }
@@ -127,6 +128,7 @@ function world({ audioBytes = 2000, contentLength, status = 200 } = {}) {
   check('streamed: 10 MB parts, all but the last full', seen.parts.length === expectParts && seen.parts.slice(0, -1).every(p => p.size === PART) && seen.parts.at(-1).size === SIZE - PART * (expectParts - 1), seen.parts.map(p => p.size).join(','))
   check('streamed: parts in order with the right bytes', seen.parts.every((p, i) => p.n === i + 1 && p.first === byteAt(i * PART) && p.last === byteAt(i * PART + p.size - 1) && p.uploadId === 'up1'), JSON.stringify(seen.parts.slice(0, 2)))
   const c = seen.completes[0] || {}
+  check('streamed: init, every part and complete name the owner (2026-12-04)', seen.inits[0]?.userEmail === EMAIL && seen.parts.every((p) => p.owner === EMAIL) && c.userEmail === EMAIL, JSON.stringify({ init: seen.inits[0]?.userEmail, part: seen.parts[0]?.owner, complete: c.userEmail }))
   check('streamed: complete lists every part and the real size', c.parts?.length === expectParts && c.parts.every((p, i) => p.partNumber === i + 1 && p.etag === 'e' + (i + 1)) && c.size === SIZE, JSON.stringify(c).slice(0, 300))
   check('streamed: registered with the stored address and size', seen.saves[0]?.r2Url === 'https://audio.example/' + c.key && seen.saves[0]?.fileSize === SIZE && seen.saves[0]?.audioFormat === 'mp4', JSON.stringify(seen.saves[0]))
 }

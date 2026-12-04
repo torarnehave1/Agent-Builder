@@ -14498,7 +14498,9 @@ const PORTFOLIO_STREAM_MAX_BYTES = 400 * 1024 * 1024
 const PORTFOLIO_PART_BYTES = 10 * 1024 * 1024
 const AUDIO_TYPES = { m4a: 'audio/mp4', mp4: 'audio/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', webm: 'audio/webm', flac: 'audio/flac', ogg: 'audio/ogg' }
 
-async function uploadAudioInParts(env, res, fname, size) {
+// owner: the person's email. The upload worker picks their own R2 bucket by it (2026-12-04); it
+// trusts it because this is a service-binding call from a caller that verified them.
+async function uploadAudioInParts(env, res, fname, size, owner = '') {
   const ext = (String(fname).split('.').pop() || '').toLowerCase()
   const sourceType = String(res.headers.get('content-type') || '').split(';')[0].trim()
   const contentType = AUDIO_TYPES[ext] || (/^audio\//.test(sourceType) ? sourceType : 'audio/mp4')
@@ -14515,7 +14517,7 @@ async function uploadAudioInParts(env, res, fname, size) {
   }
   let init
   try {
-    init = await post('/upload/init', { filename: encodeURIComponent(fname), contentType, size })
+    init = await post('/upload/init', { filename: encodeURIComponent(fname), contentType, size, userEmail: owner })
   } catch (e) {
     try { await res.body?.cancel() } catch {}
     return { ok: false, error: `audio upload failed: ${e.message}` }
@@ -14529,7 +14531,7 @@ async function uploadAudioInParts(env, res, fname, size) {
     let fill = 0
     const sendPart = async (bytes) => {
       const n = parts.length + 1
-      const q = `?key=${encodeURIComponent(key)}&uploadId=${encodeURIComponent(uploadId)}&partNumber=${n}`
+      const q = `?key=${encodeURIComponent(key)}&uploadId=${encodeURIComponent(uploadId)}&partNumber=${n}&userEmail=${encodeURIComponent(owner)}`
       const d = await post('/upload/part', bytes, q)
       parts.push({ partNumber: n, etag: d.part?.etag })
     }
@@ -14553,12 +14555,12 @@ async function uploadAudioInParts(env, res, fname, size) {
     }
     if (fill > 0) await sendPart(buf.subarray(0, fill))
     if (!received) throw new Error('Empty audio.')
-    const done = await post('/upload/complete', { key, uploadId, parts, name: fname, size: received, contentType })
+    const done = await post('/upload/complete', { key, uploadId, parts, name: fname, size: received, contentType, userEmail: owner })
     if (!done.audioUrl) throw new Error('the upload finished without an address')
     return { ok: true, data: { ...done, r2Key: done.r2Key || key, size: received, contentType } }
   } catch (e) {
     try { await res.body?.cancel() } catch {}
-    try { await post('/upload/abort', { key, uploadId }) } catch { /* the upload expires by itself */ }
+    try { await post('/upload/abort', { key, uploadId, userEmail: owner }) } catch { /* the upload expires by itself */ }
     return { ok: false, error: `audio upload failed after ${(received / 1048576).toFixed(1)} MB: ${e.message}` }
   }
 }
@@ -14597,7 +14599,7 @@ async function executeUploadPortfolioRecording(input, env) {
       const declared = Number(r.headers.get('content-length')) || 0
       if (declared > PORTFOLIO_STREAM_MAX_BYTES) { try { await r.body?.cancel() } catch {} return tooBig(declared) }
       if (declared > MAX_BYTES) {
-        const streamed = await uploadAudioInParts(env, r, fname, declared)
+        const streamed = await uploadAudioInParts(env, r, fname, declared, userEmail)
         if (!streamed.ok) return { success: false, error: streamed.error }
         upData = streamed.data
       } else {
@@ -14610,9 +14612,10 @@ async function executeUploadPortfolioRecording(input, env) {
   if (!upData) {
     if (!bytes || bytes.byteLength === 0) return { success: false, error: 'Empty audio.' }
     if (bytes.byteLength > MAX_BYTES) return tooBig(bytes.byteLength)
-    // 2. upload bytes -> norwegian-transcription-worker /upload (audio.vegvisr.org R2)
+    // 2. upload bytes -> norwegian-transcription-worker /upload (the person's own R2, else audio.vegvisr.org)
     const up = await env.NORWEGIAN_AUDIO.fetch('https://norwegian-transcription-worker/upload', {
-      method: 'POST', headers: { 'X-File-Name': encodeURIComponent(fname) }, body: bytes,
+      // X-User-Email: the upload lands in the person's own R2 bucket when they have one (2026-12-04).
+      method: 'POST', headers: { 'X-File-Name': encodeURIComponent(fname), 'X-User-Email': userEmail }, body: bytes,
     })
     upData = await up.json().catch(() => ({}))
     if (!up.ok || !upData.audioUrl) return { success: false, error: upData.error || `audio upload failed (${up.status})` }
