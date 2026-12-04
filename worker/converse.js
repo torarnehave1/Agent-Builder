@@ -23,6 +23,7 @@ import { loadActiveConnectors, connectorServers, connectorToolsets, connectorCat
 import { TOOL_DEFINITIONS } from './tool-definitions.js'
 import { executeTool } from './tool-executors.js'
 import { getGithubConnection } from './github.js'
+import { DROPBOX_TO_PORTFOLIO, dropboxRule, dropboxToPortfolio } from './dropbox-import.js'
 
 export const RULES_META_AREA = '#CHAT-REGLER'
 const MCP_URL = 'https://knowledge.vegvisr.org/mcp'
@@ -423,7 +424,7 @@ async function runBrowserCall(env, userId, b, name, send) {
 // A tool call the model made directly (a `tool_use` block) rather than through the MCP connector.
 // It happens when the conversation already shows the tool in use — after a turn by another model
 // family, for one. The call is carried out here against the same MCP server, as the same person.
-async function runDirectCalls(env, token, blocks, send, userId, messages = []) {
+async function runDirectCalls(env, token, blocks, send, userId, messages = [], email = null) {
   const results = []
   // A direct call is made without the tool's schema, so its arguments are a guess. The schema is
   // checked here first: a wrong guess gets the schema back at once instead of a bare refusal from
@@ -441,6 +442,14 @@ async function runDirectCalls(env, token, blocks, send, userId, messages = []) {
     send('tool_call', { callId: b.id, tool: name, input: b.input || {} })
     if (name === 'read_graph') { results.push(await runReadGraph(env, token, b, send)); continue }
     if (name === 'save_message_text') { results.push(await runSaveMessageText(env, token, b, send, messages)); continue }
+    if (name === DROPBOX_TO_PORTFOLIO.name) {
+      let r
+      try { r = await dropboxToPortfolio(env, { userId, email }, b.input || {}) } catch (err) { r = { success: false, error: err?.message || String(err) } }
+      const text = JSON.stringify(r)
+      send('tool_result', { callId: b.id, tool: name, success: r.success, summary: r.success ? `${r.name} → recording ${r.recordingId}` : String(r.error).slice(0, 240), result: text })
+      results.push({ type: 'tool_result', tool_use_id: b.id, content: text, ...(r.success ? {} : { is_error: true }) })
+      continue
+    }
     if (GITHUB_NAMES.has(name)) {
       try { results.push(await runGithubCall(env, userId, b, name, send)) } catch (err) {
         const msg = err?.message || String(err)
@@ -565,6 +574,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
       console.error('[converse] connectors not loaded', e?.message || e)
       return { active: [], problems: [] }
     })
+    const hasDropbox = conn.active.some((c) => c.id === 'dropbox')
     const serverLabel = new Map(conn.active.map((c) => [c.serverName, c.label]))
     const shownName = (name, server) => (server && server !== MCP_NAME ? `${serverLabel.get(server) || server}: ${name}` : name)
     if (rules) send('rules', { graphId: rules.graphId, title: rules.title, chars: rules.text.length })
@@ -635,7 +645,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
               output_config: { effort: 'medium' },
               cache_control: { type: 'ephemeral' },
               system: [
-                { type: 'text', text: SYSTEM + catalogBlock(tools) + connectorCatalogBlock(conn) + (browser.connected ? BROWSER_RULE : '') + (github ? githubRule(github) : '') + rulesBlock(rules) },
+                { type: 'text', text: SYSTEM + catalogBlock(tools) + connectorCatalogBlock(conn) + (browser.connected ? BROWSER_RULE : '') + (github ? githubRule(github) : '') + (hasDropbox ? dropboxRule : '') + rulesBlock(rules) },
                 { type: 'text', text: `Today is ${today} (UTC). The signed-in person is ${auth.email || auth.userId}.` },
               ],
               mcp_servers: [{ type: 'url', url: MCP_URL, name: MCP_NAME, authorization_token: token }, ...connectorServers(conn)],
@@ -647,6 +657,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
                 SAVE_MESSAGE_TEXT,
                 ...(browser.connected ? BROWSER_TOOLS : []),
                 ...(github ? GITHUB_TOOLS : []),
+                ...(hasDropbox ? [DROPBOX_TO_PORTFOLIO] : []),
               ],
               messages,
             })
@@ -721,7 +732,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
         await saveTurn(env, key, sessionId, auth.userId, turn)
         const direct = final.content.filter((b) => b.type === 'tool_use')
         if (stopReason === 'tool_use' && direct.length) {
-          const results = { role: 'user', content: await runDirectCalls(env, token, direct, send, auth.userId, messages) }
+          const results = { role: 'user', content: await runDirectCalls(env, token, direct, send, auth.userId, messages, auth.email || null) }
           messages.push(results)
           await saveTurn(env, key, sessionId, auth.userId, results)
           said = said || final.content.some((b) => b.type === 'text' && b.text.trim())
