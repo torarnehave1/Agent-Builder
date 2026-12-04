@@ -637,7 +637,7 @@ const PROBLEM_TEXT = {
 
 export function connectorCatalogBlock(conn) {
   if (!conn.active.length && !conn.problems.length) return ''
-  let s = '\n\nConnected services — the person\'s own accounts at other services, connected by them. READ ONLY in VEGR.AI: only reading tools are enabled and only read access was granted. If the person asks to change, move, delete, share, upload or create something there, say that the connection is read-only in VEGR.AI for now; do not try another way.'
+  let s = '\n\nConnected services — the person\'s own accounts at other services, connected by them. READ ONLY in VEGR.AI: only reading tools are enabled and only read access was granted. If the person asks to change, move, delete, share, upload or create something there, say that the connection is read-only in VEGR.AI for now; do not try another way — unless a rule below names a write tool for that service (Tripletex orders and invoices: tripletex_write).'
   for (const c of conn.active) {
     s += `\n\n${c.label} (MCP server "${c.serverName}"), ${c.tools.length} tools. Load one by its exact name with the tool search, e.g. ^(${c.serverName}_)?${c.tools[0].name}$. When a ${c.label} tool and a VEGR.AI tool share a name, use the one from "${c.serverName}" for ${c.label} content.\n`
     s += c.tools.map((t) => `- ${t.name}${t.line ? `: ${t.line}` : ''}`).join('\n')

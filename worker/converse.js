@@ -24,6 +24,7 @@ import { TOOL_DEFINITIONS } from './tool-definitions.js'
 import { executeTool } from './tool-executors.js'
 import { getGithubConnection } from './github.js'
 import { DROPBOX_TO_PORTFOLIO, dropboxRule, dropboxToPortfolio } from './dropbox-import.js'
+import { TRIPLETEX_WRITE, tripletexWriteRule, runTripletexWrite } from './tripletex-write.js'
 
 export const RULES_META_AREA = '#CHAT-REGLER'
 const MCP_URL = 'https://knowledge.vegvisr.org/mcp'
@@ -424,7 +425,7 @@ async function runBrowserCall(env, userId, b, name, send) {
 // A tool call the model made directly (a `tool_use` block) rather than through the MCP connector.
 // It happens when the conversation already shows the tool in use — after a turn by another model
 // family, for one. The call is carried out here against the same MCP server, as the same person.
-async function runDirectCalls(env, token, blocks, send, userId, messages = [], email = null) {
+async function runDirectCalls(env, token, blocks, send, userId, messages = [], email = null, turn = {}) {
   const results = []
   // A direct call is made without the tool's schema, so its arguments are a guess. The schema is
   // checked here first: a wrong guess gets the schema back at once instead of a bare refusal from
@@ -441,6 +442,13 @@ async function runDirectCalls(env, token, blocks, send, userId, messages = [], e
     const name = String(b.name || '').replace(new RegExp(`^${MCP_NAME}_`), '')
     send('tool_call', { callId: b.id, tool: name, input: b.input || {} })
     if (name === 'read_graph') { results.push(await runReadGraph(env, token, b, send)); continue }
+    if (name === TRIPLETEX_WRITE.name) {
+      let r
+      try { r = await runTripletexWrite(env, { userId, sessionId: turn.sessionId, turnId: turn.turnId, userText: turn.userText }, b.input || {}) } catch (err) { r = { ok: false, text: `Nothing was done: ${err?.message || String(err)}` } }
+      send('tool_result', { callId: b.id, tool: 'Tripletex: ' + String(b.input?.action || 'write'), success: r.ok, summary: r.text.split('\n')[0].slice(0, 240), result: r.text.slice(0, 200000) })
+      results.push({ type: 'tool_result', tool_use_id: b.id, content: r.text.slice(0, 120000), ...(r.ok ? {} : { is_error: true }) })
+      continue
+    }
     if (name === 'save_message_text') { results.push(await runSaveMessageText(env, token, b, send, messages)); continue }
     if (name === DROPBOX_TO_PORTFOLIO.name) {
       let r
@@ -575,6 +583,10 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
       return { active: [], problems: [] }
     })
     const hasDropbox = conn.active.some((c) => c.id === 'dropbox')
+    // Tripletex orders and invoices (2026-12-04): written here, after the person's yes — tripletex-write.js.
+    const hasTripletex = conn.active.some((c) => c.id === 'tripletex')
+    // One id per message the person sends: a plan made in this turn cannot be approved in it.
+    const turnId = crypto.randomUUID()
     const serverLabel = new Map(conn.active.map((c) => [c.serverName, c.label]))
     const shownName = (name, server) => (server && server !== MCP_NAME ? `${serverLabel.get(server) || server}: ${name}` : name)
     if (rules) send('rules', { graphId: rules.graphId, title: rules.title, chars: rules.text.length })
@@ -645,7 +657,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
               output_config: { effort: 'medium' },
               cache_control: { type: 'ephemeral' },
               system: [
-                { type: 'text', text: SYSTEM + catalogBlock(tools) + connectorCatalogBlock(conn) + (browser.connected ? BROWSER_RULE : '') + (github ? githubRule(github) : '') + (hasDropbox ? dropboxRule : '') + rulesBlock(rules) },
+                { type: 'text', text: SYSTEM + catalogBlock(tools) + connectorCatalogBlock(conn) + (browser.connected ? BROWSER_RULE : '') + (github ? githubRule(github) : '') + (hasDropbox ? dropboxRule : '') + (hasTripletex ? tripletexWriteRule : '') + rulesBlock(rules) },
                 { type: 'text', text: `Today is ${today} (UTC). The signed-in person is ${auth.email || auth.userId}.` },
               ],
               mcp_servers: [{ type: 'url', url: MCP_URL, name: MCP_NAME, authorization_token: token }, ...connectorServers(conn)],
@@ -658,6 +670,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
                 ...(browser.connected ? BROWSER_TOOLS : []),
                 ...(github ? GITHUB_TOOLS : []),
                 ...(hasDropbox ? [DROPBOX_TO_PORTFOLIO] : []),
+                ...(hasTripletex ? [TRIPLETEX_WRITE] : []),
               ],
               messages,
             })
@@ -732,7 +745,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
         await saveTurn(env, key, sessionId, auth.userId, turn)
         const direct = final.content.filter((b) => b.type === 'tool_use')
         if (stopReason === 'tool_use' && direct.length) {
-          const results = { role: 'user', content: await runDirectCalls(env, token, direct, send, auth.userId, messages, auth.email || null) }
+          const results = { role: 'user', content: await runDirectCalls(env, token, direct, send, auth.userId, messages, auth.email || null, { sessionId, turnId, userText: textOf(userContent) }) }
           messages.push(results)
           await saveTurn(env, key, sessionId, auth.userId, results)
           said = said || final.content.some((b) => b.type === 'text' && b.text.trim())
