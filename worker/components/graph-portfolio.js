@@ -1058,11 +1058,28 @@
 
   // data-token-from="localStorage:<key>" — the token the host page already keeps for its
   // signed-in user. Only that source is read; a token written into the markup is not.
+  //
+  // The stored value comes in two shapes, and both are read (2026-12-04):
+  //  - a bare token string (me.sodesign.no keeps one under vitalinnsikt_apiToken);
+  //  - the JSON record <vegvisr-auth> writes under vegvisr_user: {"email","role","token"}.
+  //    Sending that whole record as X-API-Token made the knowledge worker answer 401
+  //    "Invalid API token", so every page gated by <vegvisr-auth> showed the error state
+  //    to a signed-in user (gruppesamtaler.enkelendring.no). The record's `token` is the
+  //    magic-link session token, which the worker accepts in X-API-Token.
   function tokenHeaders (spec) {
     var m = /^localStorage:(.+)$/.exec(String(spec || '').trim())
     if (!m) return {}
     var tok = ''
     try { tok = window.localStorage.getItem(m[1].trim()) || '' } catch (e) { tok = '' }
+    tok = String(tok).trim()
+    if (tok.charAt(0) === '{') {
+      var rec = null
+      try { rec = JSON.parse(tok) } catch (e) { rec = null }
+      tok = rec && typeof rec === 'object'
+        ? String(rec.token || rec.emailVerificationToken || rec.apiToken || '').trim()
+        : ''
+    }
+    if (tok === 'null' || tok === 'undefined') tok = ''
     return tok ? { 'X-API-Token': tok } : {}
   }
 
@@ -2383,8 +2400,37 @@
       return
     }
     log('mounting', nodes.length, 'portfolio grid(s)')
-    Array.prototype.forEach.call(nodes, function (n) { mount(n) })
+    Array.prototype.forEach.call(nodes, function (n) {
+      n.__vgpToken = worldToken(n)
+      mount(n)
+    })
   }
+
+  // The token a World-mode grid would send right now ('' when none, or not World mode).
+  function worldToken (n) {
+    if (!(n.getAttribute('data-world') || '').trim()) return ''
+    return tokenHeaders(n.getAttribute('data-token-from'))['X-API-Token'] || ''
+  }
+
+  // A World-mode grid reads its token once, when it mounts. <vegvisr-auth> signs the
+  // visitor in AFTER that (magic link, or its own session check) and announces it with
+  // 'vegvisr-auth-changed'; without this the grid kept the 401 it got before sign-in
+  // until the page was reloaded. Remount only a grid whose token actually changed —
+  // the event also fires on every page load with no change in who is signed in.
+  function remountOnAuthChange () {
+    var nodes = document.querySelectorAll('[data-vegvisr-portfolio][data-world]')
+    Array.prototype.forEach.call(nodes, function (n) {
+      var tok = worldToken(n)
+      // Not mounted yet (the event can fire before DOMContentLoaded): mountAll reads it.
+      if (n.__vgpToken === undefined || tok === n.__vgpToken) return
+      n.__vgpToken = tok
+      log('sign-in changed, reloading the World grid')
+      mount(n)
+    })
+  }
+  window.addEventListener('vegvisr-auth-changed', remountOnAuthChange)
+  // Another tab signing in or out writes the same localStorage key.
+  window.addEventListener('storage', remountOnAuthChange)
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', mountAll)

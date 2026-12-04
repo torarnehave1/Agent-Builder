@@ -359,6 +359,16 @@ check('the default still keeps only published', api.visibleRows([row('a'), row('
   check('a localStorage token becomes X-API-Token', api.tokenHeaders('localStorage:k')['X-API-Token'] === 'tok-123')
   check('a literal token in the markup is never sent', Object.keys(api.tokenHeaders('tok-123')).length === 0)
   check('no stored token sends no header', Object.keys(api.tokenHeaders('localStorage:missing')).length === 0)
+  // <vegvisr-auth> stores a JSON record, not a bare token (gruppesamtaler.enkelendring.no, 2026-12-04).
+  store.auth = JSON.stringify({ email: 'a@b.no', role: 'User', token: 'sess-9' })
+  store.authNoTok = JSON.stringify({ email: 'a@b.no', role: 'User', token: null })
+  store.broken = '{not json'
+  store.legacy = JSON.stringify({ emailVerificationToken: 'evt-1' })
+  check('the vegvisr-auth record sends its token, not the record',
+    api.tokenHeaders('localStorage:auth')['X-API-Token'] === 'sess-9')
+  check('a record without a token sends no header', Object.keys(api.tokenHeaders('localStorage:authNoTok')).length === 0)
+  check('unparseable JSON sends no header', Object.keys(api.tokenHeaders('localStorage:broken')).length === 0)
+  check('a record with emailVerificationToken sends that', api.tokenHeaders('localStorage:legacy')['X-API-Token'] === 'evt-1')
   globalThis.window = { localStorage: { getItem: () => { throw new Error('blocked') } } }
   check('blocked storage sends no header and does not throw', Object.keys(api.tokenHeaders('localStorage:k')).length === 0)
   delete globalThis.window
