@@ -5457,6 +5457,7 @@ async function executePreflightWorld(input, env) {
     proxy: 'step-03-setup-world',
     'publish-secret': 'step-03-setup-world',
     'platform-pages': 'step-05-pages-inventory',
+    'founder-signin': 'step-01-account',
   }
   const checks = []
   const add = (name, state, detail, fix = null) => checks.push({
@@ -5497,12 +5498,23 @@ async function executePreflightWorld(input, env) {
   let cfToken = null
   let cfAccount = wfAccount
   let kvNamespace = null
-  if (founderEmail) {
-    const row = await env.DB.prepare('SELECT cf_account_id, cf_api_token, cf_kv_namespace_id FROM config WHERE email = ?').bind(founderEmail).first()
+  // The World's Cloudflare credentials belong to the ACCOUNT HOLDER (account_holder_email), not
+  // necessarily to the founder (the sign-in account). vitalinnsikt.no's founder became the
+  // person's sign-in account on 2026-12-04 while the token stayed on the holder. Holder first,
+  // then founder; whichever carries a token.
+  const holderEmail = String(wf?.account_holder_email || '').toLowerCase()
+  let credEmail = holderEmail || founderEmail
+  let row = null
+  for (const e of [...new Set([holderEmail, founderEmail].filter(Boolean))]) {
+    const r = await env.DB.prepare('SELECT cf_account_id, cf_api_token, cf_kv_namespace_id FROM config WHERE email = ?').bind(e).first()
+    if (!row) { row = r; credEmail = e }
+    if (String(r?.cf_api_token || '').trim()) { row = r; credEmail = e; break }
+  }
+  if (credEmail) {
     cfToken = String(row?.cf_api_token || '').trim() || null
     const rowAccount = String(row?.cf_account_id || '').trim()
     if (!cfToken) {
-      add('credentials', 'fail', `No Cloudflare token stored for ${founderEmail}.`, `Create a token in the World's account, then store it in Settings -> World Cloudflare credentials (NOT in the chat — a token typed into a prompt is logged by the model provider and must be rolled). setup_world then finds it.`)
+      add('credentials', 'fail', `No Cloudflare token stored for ${credEmail}.`, `Create a token in the World's account, then store it in Settings -> World Cloudflare credentials (NOT in the chat — a token typed into a prompt is logged by the model provider and must be rolled). setup_world then finds it.`)
     } else {
       // /user/tokens/verify ONLY recognizes USER-owned tokens. An ACCOUNT-owned token — which is
       // what a World account issues, and what alivenesslab.net's working token is — fails it with
@@ -5527,9 +5539,9 @@ async function executePreflightWorld(input, env) {
         if (acctProbe.reached) { live = acctProbe.active; verifiedVia = 'account' }
         else live = userProbe.reached ? false : null
       } else live = userProbe.reached ? false : null
-      if (live === false) add('credentials', 'fail', `The stored token for ${founderEmail} is REJECTED by Cloudflare (revoked, rolled or mistyped) — checked as a user token and${probeAccount ? ` as an account token on ${probeAccount}` : ', with no account id to check an account token against'}.`, 'Roll or recreate it, then store the new value in Settings -> World Cloudflare credentials (not in the chat). A mail sender password is separate: set_email_password with forUserEmail set to the FOUNDER.')
-      else if (live === null) add('credentials', 'warn', `Could not reach Cloudflare to verify the stored token for ${founderEmail}.`)
-      else add('credentials', 'pass', `token stored for ${founderEmail} and accepted by Cloudflare (${verifiedVia}-owned token).`)
+      if (live === false) add('credentials', 'fail', `The stored token for ${credEmail} is REJECTED by Cloudflare (revoked, rolled or mistyped) — checked as a user token and${probeAccount ? ` as an account token on ${probeAccount}` : ', with no account id to check an account token against'}.`, 'Roll or recreate it, then store the new value in Settings -> World Cloudflare credentials (not in the chat). A mail sender password is separate: set_email_password with forUserEmail set to the FOUNDER.')
+      else if (live === null) add('credentials', 'warn', `Could not reach Cloudflare to verify the stored token for ${credEmail}.`)
+      else add('credentials', 'pass', `token stored for ${credEmail} and accepted by Cloudflare (${verifiedVia}-owned token).`)
       if (rowAccount && wfAccount && rowAccount !== wfAccount) add('credentials-account', 'fail', `The founder profile points at ${rowAccount} while the registry says ${wfAccount}.`, 'Run setup_world with the correct cf_account_id.')
       cfAccount = cfAccount || rowAccount
     }
@@ -5538,7 +5550,24 @@ async function executePreflightWorld(input, env) {
       row?.cf_kv_namespace_id ? `HTML_PAGES ${row.cf_kv_namespace_id}` : 'No HTML_PAGES namespace provisioned for this World.',
       row?.cf_kv_namespace_id ? null : 'Run setup_world; it creates the namespace and records it.')
   } else {
-    add('credentials', 'fail', 'No founder email known, so no credentials can be resolved.')
+    add('credentials', 'fail', 'No account holder or founder email known, so no credentials can be resolved.')
+  }
+
+  // ---- founder sign-in: can each founder actually sign in as the registered account? -----------
+  const founderRows = ((await env.DB.prepare('SELECT founder_email FROM world_founders WHERE domain = ? ORDER BY created_at').bind(domain).all())?.results) || []
+  for (const f of founderRows) {
+    const fe = String(f.founder_email || '').toLowerCase()
+    if (!fe) continue
+    const c = await founderSigninCheck(env, fe)
+    if (c.blockers.length) {
+      add('founder-signin', 'fail', `${fe} cannot be signed in to: ${c.blockers.join(' ')}`,
+        `Find the account the person signs in to (they sign in by SMS; the phone decides the account), then register_world_founder with founder_email set to it and replace_founder_email: "${fe}". account_holder_email stays the Cloudflare account.` +
+        (c.lookalikes.length ? ` Candidates: ${c.lookalikes.map(l => `${l.email} (${l.phone || 'no phone'}${l.phone ? (l.phone_verified ? ', verified' : ', not verified') : ''}; ${l.matched.join(', ')})`).join('; ')}.` : ''))
+    } else if (c.lookalikes.length) {
+      add('founder-signin', 'warn', `${fe} signs in with phone ${c.phone_masked}. Other accounts that may be the same person: ${c.lookalikes.map(l => `${l.email} (${l.matched.join(', ')})`).join('; ')}.`)
+    } else {
+      add('founder-signin', 'pass', `${fe} signs in with verified phone ${c.phone_masked}.`)
+    }
   }
 
   // ---- the proxy that would serve this World's hosts -------------------------------------------
@@ -5751,16 +5780,26 @@ async function executeSetupWorld(input, env) {
     return { success: false, error: `No World is registered for ${domain} and no founder_email was given. Pass founder_email (the World's own address, e.g. post@${domain}) so the World can be registered.` }
   }
 
-  // ---- 2. credentials: the World's own Cloudflare token, stored against the founder ------------
-  const credRow = await env.DB.prepare('SELECT cf_account_id, cf_api_token FROM config WHERE email = ?').bind(founderEmail).first()
+  // ---- 2. credentials: the World's own Cloudflare token, stored against the ACCOUNT HOLDER -----
+  // founder_email is the person's sign-in account; account_holder_email is the Cloudflare account
+  // the World lives in. The token belongs to the holder. Founder is the fallback (the two are the
+  // same account for most Worlds), so existing Worlds whose token sits on the founder still work.
+  const holderEmail = String(input.account_holder_email || wf?.account_holder_email || founderEmail).trim().toLowerCase()
+  let credEmail = holderEmail
+  let credRow = await env.DB.prepare('SELECT cf_account_id, cf_api_token FROM config WHERE email = ?').bind(holderEmail).first()
+  if (!String(credRow?.cf_api_token || '').trim() && holderEmail !== founderEmail) {
+    const fRow = await env.DB.prepare('SELECT cf_account_id, cf_api_token FROM config WHERE email = ?').bind(founderEmail).first()
+    if (String(fRow?.cf_api_token || '').trim()) { credRow = fRow; credEmail = founderEmail }
+  }
   const storedAccount = String(credRow?.cf_account_id || '').trim()
   const hasToken = Boolean(String(credRow?.cf_api_token || '').trim())
   if (cfApiToken) {
-    const res = await executeSetWorldCredentials({ ...input, domain, founder_email: founderEmail, cf_account_id: cfAccountId || storedAccount, cf_api_token: cfApiToken }, env)
+    const res = await executeSetWorldCredentials({ ...input, domain, founder_email: holderEmail, cf_account_id: cfAccountId || storedAccount, cf_api_token: cfApiToken }, env)
     if (res.success === false) return { success: false, steps, error: `Storing the World credentials failed: ${res.error}` }
-    record('credentials', 'done', `stored for ${founderEmail}`)
+    credEmail = holderEmail
+    record('credentials', 'done', `stored for ${holderEmail} (account holder)`)
   } else if (hasToken) {
-    record('credentials', 'skipped', `already stored for ${founderEmail}`)
+    record('credentials', 'skipped', `already stored for ${credEmail}`)
   } else {
     return stopHere('credentials',
       `Create an API token in the World's Cloudflare account (${cfAccountId || storedAccount || 'the account that owns ' + domain}) with: account-level Workers Scripts, Workers KV Storage, Workers R2 Storage, Pages, Account Settings Read, Email Sending; and on all zones Zone Read, DNS Edit, Workers Routes, Zone Settings. Store it in Settings -> World Cloudflare credentials (Superadmin only) — NOT in this chat: a token typed into a prompt is read and logged by the model provider, and must then be treated as compromised. Then run setup_world for ${domain} again with only cf_account_id; it will find the stored token.`)
@@ -5777,7 +5816,22 @@ async function executeSetupWorld(input, env) {
   if (registryOk(wf, domRow)) {
     record('registry', 'skipped', `already own_account on ${account}`)
   } else {
-    const res = await executeRegisterWorldFounder({ ...input, domain, founder_email: founderEmail, account_holder_email: wf?.account_holder_email || founderEmail, hosting_model: 'own_account', cf_account_id: account }, env)
+    const res = await executeRegisterWorldFounder({ ...input, domain, founder_email: founderEmail, account_holder_email: holderEmail, hosting_model: 'own_account', cf_account_id: account }, env)
+    if (res.needs_signin_confirmation) {
+      // Not a failure: the founder's sign-in account must be confirmed by the person first.
+      // confirm_signin_account and signin_check pass straight through on the next run.
+      record('registry', 'needs-you', 'confirm the founder sign-in account', { signin_check: res.signin_check })
+      return {
+        success: false,
+        complete: false,
+        needs_signin_confirmation: true,
+        domain,
+        steps,
+        founder_signin: res.founder_signin,
+        signin_check: res.signin_check,
+        message: res.message.replace('call register_world_founder again', `run setup_world for ${domain} again`),
+      }
+    }
     if (res.success === false) return { success: false, steps, error: `Registering ${domain} failed: ${res.error}` }
     wf = await env.DB.prepare('SELECT founder_email, account_holder_email, hosting_model, cf_account_id FROM world_founders WHERE domain = ? ORDER BY created_at LIMIT 1').bind(domain).first()
     domRow = await env.DB.prepare('SELECT hosting_model, cf_account_id FROM domains WHERE domain = ?').bind(domain).first()
@@ -5788,26 +5842,29 @@ async function executeSetupWorld(input, env) {
   }
 
   // ---- 4. the World's own page store ----------------------------------------------------------
-  const kvBefore = String((await env.DB.prepare('SELECT cf_kv_namespace_id FROM config WHERE email = ?').bind(founderEmail).first())?.cf_kv_namespace_id || '').trim()
+  // Steps 4-6 act in the World's Cloudflare account, so they run as the account that holds its
+  // credentials (credEmail), which the infra tools call founder_email. The sign-in founder may
+  // be a different account with no credentials at all (vitalinnsikt.no, 2026-12-04).
+  const kvBefore = String((await env.DB.prepare('SELECT cf_kv_namespace_id FROM config WHERE email = ?').bind(credEmail).first())?.cf_kv_namespace_id || '').trim()
   if (kvBefore) {
     record('kv', 'skipped', `HTML_PAGES already provisioned (${kvBefore})`)
   } else {
-    const res = await executeProvisionWorldKv({ ...input, domain, founder_email: founderEmail }, env)
+    const res = await executeProvisionWorldKv({ ...input, domain, founder_email: credEmail }, env)
     if (res.success === false) return { success: false, steps, error: `provision_world_kv failed: ${res.error}` }
-    const after = String((await env.DB.prepare('SELECT cf_kv_namespace_id FROM config WHERE email = ?').bind(founderEmail).first())?.cf_kv_namespace_id || '').trim()
+    const after = String((await env.DB.prepare('SELECT cf_kv_namespace_id FROM config WHERE email = ?').bind(credEmail).first())?.cf_kv_namespace_id || '').trim()
     if (!after) return { success: false, steps, error: 'provision_world_kv reported success but no namespace id was stored for the founder.' }
     record('kv', 'done', `HTML_PAGES ${after}`)
   }
 
   // ---- 5. the proxy that serves this World's hosts ---------------------------------------------
-  const proxyRes = await executeDeployWorldProxy({ ...input, domain, founder_email: founderEmail }, env)
+  const proxyRes = await executeDeployWorldProxy({ ...input, domain, founder_email: credEmail }, env)
   if (proxyRes.success === false) {
     return { success: false, steps, error: `deploy_world_proxy failed: ${proxyRes.error}` }
   }
   record('proxy', 'done', proxyRes.message || proxyRes.summary || `${domain.split('.')[0]}-brand-proxy deployed`)
 
   // ---- 6. the secret publish_html_node uses to write into that proxy ---------------------------
-  const secretRes = await executeSetWorldPublishSecret({ ...input, domain, founder_email: founderEmail }, env)
+  const secretRes = await executeSetWorldPublishSecret({ ...input, domain, founder_email: credEmail }, env)
   if (secretRes.success === false) {
     return { success: false, steps, error: `set_world_publish_secret failed: ${secretRes.error}` }
   }
@@ -5818,7 +5875,7 @@ async function executeSetupWorld(input, env) {
   // Ask whether the zone is already here rather than always ending with "move the zone": a domain
   // bought inside the World's own account has nothing to move, and saying otherwise sent the
   // architect back to a transfer screen he did not need (2026-09-24).
-  const zoneState = await worldZoneInAccount(domain, account, (await env.DB.prepare('SELECT cf_api_token FROM config WHERE email = ?').bind(founderEmail).first())?.cf_api_token)
+  const zoneState = await worldZoneInAccount(domain, account, (await env.DB.prepare('SELECT cf_api_token FROM config WHERE email = ?').bind(credEmail).first())?.cf_api_token)
   const zoneHeld = Boolean(zoneState && zoneState.status === 'active')
   const nextStep = zoneHeld ? 'step-09-hosts-and-pages' : 'step-08-zone-move'
   return {
@@ -5836,7 +5893,7 @@ async function executeSetupWorld(input, env) {
     // Same reason as preflight_world: this line IS the report, whatever the model chooses to say.
     message: [
       `${domain} provisioned — ${done} step(s) done, ${skipped} already in place.`,
-      `Founder ${founderEmail}, Cloudflare account ${account}.`,
+      `Founder (sign-in account) ${founderEmail}; Cloudflare account ${account}, credentials on ${credEmail}.`,
       ...steps.map(st => `  ${st.status === 'done' ? 'DID ' : st.status === 'skipped' ? 'HAD ' : 'STOP'} ${st.step} — ${st.detail}`),
       'Every step was verified by reading the system back, not from a tool summary.',
       zoneHeld
@@ -5844,6 +5901,125 @@ async function executeSetupWorld(input, env) {
         : `Next: move or add the ${domain} zone into ${account}, then create_subdomain for each host and publish_html_node for each page.`,
       `Guide: ${WORLD_SETUP_GUIDE_STEPS[nextStep]} — ${worldSetupGuide().url}`,
     ].join('\n'),
+  }
+}
+
+// ---- Founder sign-in check -------------------------------------------------------------------
+// founder_email is the account a person SIGNS IN to; account_holder_email is the Cloudflare
+// account the World's data lives in. They are different roles and may be different accounts.
+// A person signs in by SMS, and both login paths (sms-worker /api/auth/phone/*, dev-worker
+// oauth/otp.js) find the account with `SELECT … FROM config WHERE phone = ? LIMIT 1` — so the
+// PHONE NUMBER decides which account they land in, not the email we choose here.
+// vitalinnsikt.no (2026-12-04): founder_email was registered as an account with no phone, the
+// person's phone sat on a different (gmail) account, SMS login put him there, and the MCP server
+// refused him as "not a member" of his own World. Nothing checked that founder_email was an
+// account the person could ever sign in as. This does, before any write that puts an email into
+// founder_email, and it needs the operator to name the account after seeing the result.
+const SIGNIN_GENERIC_LOCAL_PARTS = new Set(['post', 'info', 'kontakt', 'contact', 'admin', 'hei', 'hello', 'mail', 'noreply', 'no', 'support', 'team', 'office', 'booking', 'firmapost', 'web', 'www'])
+function maskPhone(p) {
+  const d = String(p || '').replace(/\D/g, '')
+  return d ? `••••${d.slice(-4)}` : ''
+}
+async function signinCheckToken(parts) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.join('|')))
+  return [...new Uint8Array(buf)].slice(0, 4).map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+// Read-only. Returns { email, exists, phone_masked, phone_verified, display_name, blockers[],
+// lookalikes[] }. A blocker means the person cannot sign in as this account at all.
+async function founderSigninCheck(env, emailIn) {
+  const email = String(emailIn || '').trim().toLowerCase()
+  const row = await env.DB
+    .prepare('SELECT email, phone, phone_verified_at, display_name FROM config WHERE lower(email) = ?')
+    .bind(email).first()
+  const out = { email, exists: !!row, phone_masked: '', phone_verified: false, display_name: '', blockers: [], lookalikes: [] }
+  if (!row) {
+    out.blockers.push(`${email} has no VEGR.AI account.`)
+    return out
+  }
+  const phone = String(row.phone || '').trim()
+  out.phone_masked = maskPhone(phone)
+  out.phone_verified = !!String(row.phone_verified_at || '').trim()
+  out.display_name = String(row.display_name || '').trim()
+  if (!phone) out.blockers.push(`${email} has no phone number, so the person can never sign in to it by SMS.`)
+  else if (!out.phone_verified) out.blockers.push(`${email} has phone ${out.phone_masked}, but it has never been verified, so SMS sign-in to this account is not proven.`)
+
+  const others = new Map()
+  const add = (r, why) => {
+    const e = String(r?.email || '').trim().toLowerCase()
+    if (!e || e === email) return
+    const cur = others.get(e) || { email: e, phone: maskPhone(r.phone), phone_verified: !!String(r.phone_verified_at || '').trim(), display_name: String(r.display_name || '').trim(), matched: [] }
+    if (!cur.matched.includes(why)) cur.matched.push(why)
+    others.set(e, cur)
+  }
+  const COLS = 'SELECT email, phone, phone_verified_at, display_name FROM config'
+  if (phone) {
+    const r = await env.DB.prepare(`${COLS} WHERE phone = ? AND lower(email) != ? LIMIT 20`).bind(phone, email).all()
+    for (const x of (r?.results || [])) add(x, 'same phone')
+  }
+  const name = out.display_name.toLowerCase()
+  if (name.length >= 3) {
+    const r = await env.DB.prepare(`${COLS} WHERE lower(trim(display_name)) = ? AND lower(email) != ? LIMIT 20`).bind(name, email).all()
+    for (const x of (r?.results || [])) add(x, 'same name')
+  }
+  const token = email.split('@')[0].split(/[._+-]/)[0]
+  if (token.length >= 3 && !SIGNIN_GENERIC_LOCAL_PARTS.has(token) && /^[a-z0-9æøå]+$/.test(token)) {
+    const r = await env.DB.prepare(`${COLS} WHERE lower(email) LIKE ? AND lower(email) != ? LIMIT 20`).bind(`${token}%`, email).all()
+    for (const x of (r?.results || [])) add(x, `email also starts with "${token}"`)
+  }
+  out.lookalikes = [...others.values()].sort((a, b) => a.email.localeCompare(b.email))
+  // Two accounts on one number: the login picks one of them with no ORDER BY, so which account
+  // the person lands in is not decided by anything we control. Never register into that.
+  const shared = out.lookalikes.filter(l => l.matched.includes('same phone'))
+  if (shared.length) out.blockers.push(`phone ${out.phone_masked} is also on ${shared.map(s => s.email).join(', ')}; SMS login picks one of these accounts arbitrarily. Remove the number from all but the one the person uses first.`)
+  return out
+}
+
+function describeSigninCheck(c) {
+  const lines = [
+    `Sign-in account: ${c.email}${c.display_name ? ` (${c.display_name})` : ''} — ${!c.exists ? 'no account' : c.phone_masked ? `phone ${c.phone_masked}, ${c.phone_verified ? 'verified' : 'NOT verified'}` : 'no phone'}.`,
+  ]
+  if (c.lookalikes.length) {
+    lines.push('Other accounts that may be the same person:')
+    for (const l of c.lookalikes) lines.push(`  - ${l.email}${l.display_name ? ` (${l.display_name})` : ''} — ${l.phone ? `phone ${l.phone}${l.phone_verified ? ' verified' : ' not verified'}` : 'no phone'}; ${l.matched.join(', ')}`)
+  }
+  for (const b of c.blockers) lines.push(`STOP: ${b}`)
+  return lines.join('\n')
+}
+
+// The gate. Returns null when the write may go ahead, else a result to return as-is (nothing
+// written). Confirming needs BOTH confirm_signin_account (the account, named) and signin_check
+// (the token from the first call) — the token makes a pre-filled confirmation on the first call
+// impossible, so the list of look-alike accounts has always been shown before the yes.
+async function founderSigninGate(env, input, founderEmail, domain) {
+  const c = await founderSigninCheck(env, founderEmail)
+  const check = await signinCheckToken([c.email, domain, c.phone_masked, String(c.phone_verified), ...c.lookalikes.map(l => l.email)])
+  const summary = describeSigninCheck(c)
+  if (c.blockers.length) {
+    return {
+      success: false,
+      signin_check_failed: true,
+      founder_signin: c,
+      error: `${founderEmail} cannot be registered as founder of ${domain}: the person could not sign in as it. Nothing was written.\n${summary}\n` +
+        (c.lookalikes.some(l => l.phone && l.phone_verified)
+          ? 'If one of the other accounts above is the one the person signs in to, register THAT account as founder_email. account_holder_email can stay the Cloudflare account.'
+          : 'Give the account a verified phone number (the person signs in once by SMS), or register the account the person actually signs in to.'),
+    }
+  }
+  const named = String(input.confirm_signin_account || '').trim().toLowerCase()
+  const token = String(input.signin_check || '').trim().toLowerCase()
+  if (named === c.email && token === check) return null
+  const mismatch = named && named !== c.email
+    ? `confirm_signin_account was ${named}, but founder_email is ${c.email}. To make ${named} the founder, call again with founder_email: ${named}. `
+    : token && token !== check ? 'signin_check does not match this check (the accounts changed since it was issued). ' : ''
+  return {
+    success: false,
+    needs_signin_confirmation: true,
+    founder_signin: c,
+    signin_check: check,
+    message: `${mismatch}Nothing was written. Confirm with the person first:\n` +
+      `This person will sign in with their mobile number (${c.phone_masked}), which puts them in account ${c.email}. That account will be founder of ${domain}.\n${summary}\n` +
+      `Ask the person (not yourself) whether ${c.email} is the account they sign in to. On their yes, call register_world_founder again with the same arguments plus confirm_signin_account: "${c.email}" and signin_check: "${check}".`,
   }
 }
 
@@ -5895,6 +6071,17 @@ async function executeRegisterWorldFounder(input, env) {
         error: `cf_account_id is required to register ${domain} as an own_account World, and none is stored for ${founderEmail}${holder !== founderEmail ? ` or ${holder}` : ''}. Pass the World's Cloudflare account id in this call (or run set_world_credentials for the domain first). Nothing was written — a World registered as own_account WITHOUT an account id leaves world_founders and domains disagreeing, and every tool that resolves the account then picks the wrong one.`,
       }
     }
+  }
+
+  // Any write that makes founderEmail a founder of this domain (a new row, or a replacement)
+  // must first prove the person can sign in as that account. Re-registering an existing
+  // (founder, domain) row writes no new founder_email, so it is not gated.
+  const alreadyFounder = await env.DB
+    .prepare('SELECT id FROM world_founders WHERE founder_email = ? AND domain = ?')
+    .bind(founderEmail, domain).first()
+  if (!alreadyFounder) {
+    const stop = await founderSigninGate(env, input, founderEmail, domain)
+    if (stop) return stop
   }
 
   // Replacing a founder. Registering a second email on a domain only ADDS a row, and every
@@ -9835,6 +10022,118 @@ async function executeGetWorldEmailTemplates(input, env) {
     loginUsesWorldTemplate: hasLogin && login.applies,
     loginSender: login,
     message: lines.join(' '),
+  }
+}
+
+// ---- MCP setup e-mail (world_mcp_setup) --------------------------------------------------------
+// The e-mail that tells a founder or member how to connect Claude to the MCP server. The 19 Nov
+// 2026 one for vitalinnsikt.no was written free-hand, went to an account that was not the one the
+// person signs in to, and told him to work in "my World" — following it exactly was bound to fail.
+// This composes it from the REGISTRY: the recipient is the account that is founder/member, it is
+// named in the text together with the phone that leads to it, and the sign-in check must pass.
+// Editable: a World may store its own version with set_world_email_template purpose "mcp-setup";
+// it must keep {signinEmail}, or it is refused — naming the account is the point of the e-mail.
+const MCP_SERVER_URL = 'https://knowledge.vegvisr.org/mcp'
+const DEFAULT_MCP_SETUP_EMAIL = {
+  no: {
+    subject: 'Koble Claude til {worldName}',
+    body: `<p>Hei{greetName},</p>
+<p>Du kan nå bruke Claude sammen med {worldName} ({worldDomain}).</p>
+<p><strong>Viktig:</strong> Du logger inn med mobilnummeret ditt ({phoneMasked}). Det tar deg inn i kontoen <strong>{signinEmail}</strong>. Det er den kontoen som er {roleText} i {worldDomain}.</p>
+<p>Slik kobler du til:</p>
+<ol>
+<li>I Claude: legg til en egendefinert connector (custom connector).</li>
+<li>Adresse: <a href="{mcpUrl}">{mcpUrl}</a></li>
+<li>Når du blir bedt om å logge inn: skriv mobilnummeret ditt og koden du får på SMS.</li>
+</ol>
+<p>Deretter kan du be Claude lage en graf i {worldDomain}. Den lagres i {worldName}.</p>
+<p>Havner du i en annen konto enn {signinEmail}, svar på denne e-posten, så retter vi det.</p>`,
+  },
+  en: {
+    subject: 'Connect Claude to {worldName}',
+    body: `<p>Hi{greetName},</p>
+<p>You can now use Claude with {worldName} ({worldDomain}).</p>
+<p><strong>Important:</strong> you sign in with your mobile number ({phoneMasked}). That puts you in account <strong>{signinEmail}</strong>. That is the account that is {roleText} of {worldDomain}.</p>
+<p>To connect:</p>
+<ol>
+<li>In Claude: add a custom connector.</li>
+<li>Address: <a href="{mcpUrl}">{mcpUrl}</a></li>
+<li>When asked to sign in: enter your mobile number and the code you get by SMS.</li>
+</ol>
+<p>Then ask Claude to make a graph in {worldDomain}. It is saved in {worldName}.</p>
+<p>If you end up in an account other than {signinEmail}, reply to this e-mail and we will fix it.</p>`,
+  },
+}
+
+async function executeComposeWorldMcpSetupEmail(input, env) {
+  const gate = await resolveSuperadminCaller(input, env, 'compose a World MCP setup e-mail')
+  if (!gate.ok) return { success: false, error: gate.error }
+  const domain = String(input.domain || '').trim().toLowerCase()
+  if (!domain || !domain.includes('.')) return { success: false, error: "domain is required — the World the person will work in, e.g. 'vitalinnsikt.no'." }
+  const language = String(input.language || 'no').trim().toLowerCase() === 'en' ? 'en' : 'no'
+
+  const founders = ((await env.DB.prepare('SELECT founder_email, world_name, meta_area_tag FROM world_founders WHERE domain = ? ORDER BY created_at').bind(domain).all())?.results) || []
+  if (!founders.length) return { success: false, error: `${domain} is not a registered World. Nothing was composed.` }
+  const wf = founders[0]
+  const email = String(input.email || wf.founder_email || '').trim().toLowerCase()
+  const worldName = String(wf.world_name || '').trim() || domain
+  const tag = `#${(String(wf.meta_area_tag || '').trim().replace(/^#/, '') || domain.split('.')[0]).toUpperCase()}`
+
+  // Same rule the MCP server applies (dev-worker graph-store.js mayUseWorld): a founder of the
+  // World, or an account carrying the World's tag. Anyone else is refused there, so refuse here.
+  const isFounder = founders.some(f => String(f.founder_email || '').toLowerCase() === email)
+  const tagsRow = await env.DB.prepare('SELECT group_tags FROM config WHERE lower(email) = ?').bind(email).first()
+  const isMember = String(tagsRow?.group_tags || '').toUpperCase().split(/\s+/).includes(tag)
+  if (!isFounder && !isMember) {
+    return { success: false, error: `${email} is neither founder of ${domain} nor a member (no ${tag} tag), so the MCP server would refuse them. Nothing was composed. Founders: ${founders.map(f => f.founder_email).join(', ')}.` }
+  }
+  const c = await founderSigninCheck(env, email)
+  if (c.blockers.length) {
+    return { success: false, founder_signin: c, error: `The setup e-mail would send ${email} to an account they cannot sign in to. Nothing was composed.\n${describeSigninCheck(c)}` }
+  }
+
+  // A World's own stored version wins (sender_domain's #EMAIL graph, purpose "mcp-setup").
+  let source = 'built-in default'
+  let tpl = DEFAULT_MCP_SETUP_EMAIL[language]
+  const senderDomain = String(input.sender_domain || '').trim().toLowerCase()
+  if (senderDomain) {
+    const { graph } = await loadWorldEmailGraph(env, senderDomain)
+    const nodes = Array.isArray(graph?.nodes) ? graph.nodes : []
+    const cands = nodes.filter(n => typeIs(n, 'email-template') && String(n.metadata?.purpose || '').toLowerCase() === 'mcp-setup')
+    const chosen = cands.find(n => String(n.metadata?.language || '').toLowerCase() === language) || cands[0]
+    if (chosen) {
+      const body = stripEditMarkers(chosen.info)
+      if (!/\{\{?signinEmail\}?\}/.test(body)) {
+        return { success: false, error: `${senderDomain}'s "mcp-setup" template does not contain {signinEmail}. The e-mail must name the account the person signs in to — add {signinEmail} with set_world_email_template, or omit sender_domain to use the built-in text. Nothing was composed.` }
+      }
+      tpl = { subject: String(chosen.metadata?.subject || tpl.subject), body }
+      source = `${senderDomain} "mcp-setup" template (node ${chosen.id})`
+    }
+  }
+
+  const vars = {
+    name: c.display_name,
+    greetName: c.display_name ? ` ${c.display_name}` : '',
+    signinEmail: email,
+    phoneMasked: c.phone_masked,
+    worldDomain: domain,
+    worldName,
+    mcpUrl: MCP_SERVER_URL,
+    roleText: isFounder ? (language === 'en' ? 'founder' : 'grunnlegger') : (language === 'en' ? 'a member' : 'medlem'),
+  }
+  const subject = renderLikeEmailWorker(tpl.subject, vars)
+  const html = renderLikeEmailWorker(tpl.body, vars)
+  const others = c.lookalikes.length ? ` Other accounts that may be the same person: ${c.lookalikes.map(l => l.email).join(', ')} — the e-mail goes only to ${email}.` : ''
+  return {
+    success: true,
+    to: email,
+    subject,
+    html,
+    role: isFounder ? 'founder' : 'member',
+    template_source: source,
+    founder_signin: c,
+    message: `Composed the MCP setup e-mail for ${email} (${isFounder ? 'founder' : 'member'} of ${domain}; signs in with phone ${c.phone_masked}). Template: ${source}. Nothing was sent.${others} ` +
+      `To send it: show the person (the operator) the subject and text, and on their yes call send_email with to: "${email}", this subject and this html unchanged.`,
   }
 }
 
@@ -19720,6 +20019,8 @@ async function dispatchTool(toolName, toolInput, env, operationMap, onProgress) 
       return await executeGetWorldEmailTemplates(toolInput, env)
     case 'preview_world_email_template':
       return await executePreviewWorldEmailTemplate(toolInput, env)
+    case 'compose_world_mcp_setup_email':
+      return await executeComposeWorldMcpSetupEmail(toolInput, env)
     case 'remove_world_email_template':
       return await executeRemoveWorldEmailTemplate(toolInput, env)
     case 'set_world_email_template':

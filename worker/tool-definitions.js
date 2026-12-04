@@ -1850,6 +1850,20 @@ const TOOL_DEFINITIONS = [
     }
   },
   {
+    name: 'compose_world_mcp_setup_email',
+    description: 'Compose the e-mail that tells a World founder or member how to connect Claude to the VEGR.AI MCP server (https://knowledge.vegvisr.org/mcp). ALWAYS use this instead of writing that e-mail yourself. It addresses the e-mail to the account that is actually founder/member of the World, names that account in the text ("you sign in with your mobile number; that puts you in account <email>"), and refuses when the account is not founder/member (the MCP server would refuse them) or cannot be signed in to by SMS. Sends NOTHING: it returns to, subject and html. Show them to the user and, on their yes, call send_email with exactly that to, subject and html. Template: built-in (Norwegian/English), or the sender World\'s own "mcp-setup" template (set_world_email_template purpose "mcp-setup"; it must contain {signinEmail}; placeholders {name} {signinEmail} {phoneMasked} {worldDomain} {worldName} {mcpUrl} {roleText}). Superadmin only. Code-hardcoded (not in registry).',
+    input_schema: {
+      type: 'object',
+      properties: {
+        domain: { type: 'string', description: 'The World the person will work in, e.g. "vitalinnsikt.no".' },
+        email: { type: 'string', description: "The person's account. Default: the World's founder. Must be a founder or carry the World's member tag." },
+        language: { type: 'string', description: '"no" (default) or "en".' },
+        sender_domain: { type: 'string', description: 'Optional: the World whose own "mcp-setup" template to use (e.g. the sending World "vegr.ai"). Omit for the built-in text.' }
+      },
+      required: ['domain']
+    }
+  },
+  {
     name: 'remove_world_email_template',
     description: 'Remove one of a World\'s e-mail templates (purpose, optionally one language), so that e-mail falls back to the built-in Vegvisr version. The graph history keeps the old version. Confirm with the user first — removing "login" changes what every member of that World receives when signing in. Superadmin, or the World Founder of that domain.',
     input_schema: {
@@ -3581,7 +3595,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'preflight_world',
-    description: "READ-ONLY health check for a World — run it BEFORE setup_world, before a zone move, and whenever something behaves oddly. Answers what is actually TRUE about the World rather than what is assumed: do world_founders and domains agree (a half-registered own_account World with no account id makes every account-resolving tool read the wrong account); is the domain hard-coded in the platform zone lists while living in its own account (this broke create_subdomain and sent publishes into the wrong KV while reporting success); is the stored Cloudflare token still ACCEPTED by Cloudflare (a revoked token still looks 'SET' to anything that only checks for a non-empty string); does the World have its page store, its brand proxy and its publish secret; and are pages still sitting in the PLATFORM store for a domain the platform no longer serves. Writes nothing. Returns a verdict (READY / PROCEED WITH CARE / BLOCKED), a per-check list with a fix for each failure, and the first thing to do. Superadmin only. Code-hardcoded (not in registry). Both the result and every failing check carry a `guide` pointing at the World-founder setup graph (b7f3a1d0-9c52-4e18-a6b4-3f5d8e2c7a91, one node per step) — ALWAYS pass that step title and URL on to the user, so the answer says what to do next, not only what is wrong.",
+    description: "READ-ONLY health check for a World — run it BEFORE setup_world, before a zone move, and whenever something behaves oddly. Answers what is actually TRUE about the World rather than what is assumed: do world_founders and domains agree (a half-registered own_account World with no account id makes every account-resolving tool read the wrong account); is the domain hard-coded in the platform zone lists while living in its own account (this broke create_subdomain and sent publishes into the wrong KV while reporting success); is the stored Cloudflare token still ACCEPTED by Cloudflare (a revoked token still looks 'SET' to anything that only checks for a non-empty string); can every founder actually SIGN IN as the registered founder account (account exists, verified phone, phone not shared with another account — check founder-signin, which also lists other accounts that may be the same person); does the World have its page store, its brand proxy and its publish secret; and are pages still sitting in the PLATFORM store for a domain the platform no longer serves. Writes nothing. Returns a verdict (READY / PROCEED WITH CARE / BLOCKED), a per-check list with a fix for each failure, and the first thing to do. Superadmin only. Code-hardcoded (not in registry). Both the result and every failing check carry a `guide` pointing at the World-founder setup graph (b7f3a1d0-9c52-4e18-a6b4-3f5d8e2c7a91, one node per step) — ALWAYS pass that step title and URL on to the user, so the answer says what to do next, not only what is wrong.",
     input_schema: {
       type: 'object',
       required: ['domain'],
@@ -3600,7 +3614,10 @@ const TOOL_DEFINITIONS = [
         domain: { type: 'string', description: "The World domain, e.g. 'alivenesslab.org'." },
         cf_account_id: { type: 'string', description: "The World's OWN Cloudflare account id. Needed the first time; afterwards it is read from what is stored. Pass it whenever you have it — a World registered own_account without one leaves the registry disagreeing with itself." },
         cf_api_token: { type: 'string', description: "DO NOT ASK THE USER TO TYPE A TOKEN INTO THE CHAT. A secret in a prompt is read and logged by the model provider and must then be treated as compromised — one token was burned that way on 2026-09-23. Tell them to paste it in Settings -> World Cloudflare credentials instead, which posts it straight to the worker; then run setup_world again with only cf_account_id and it will find the stored token. Accept this parameter ONLY if the user volunteers a token unprompted, and say plainly that it should be rolled afterwards. Scopes: account Workers Scripts / Workers KV / Workers R2 / Pages / Account Settings Read / Email Sending, and on all zones Zone Read, DNS Edit, Workers Routes, Zone Settings." },
-        founder_email: { type: 'string', description: "The World's own address, e.g. post@<domain>. Required only when the World is not registered yet; otherwise taken from the registry." },
+        founder_email: { type: 'string', description: "The account the founder SIGNS IN to (by SMS — the account carrying their verified phone). Required only when the World is not registered yet; otherwise taken from the registry. A new founder goes through register_world_founder's sign-in check: setup_world then stops with needs_signin_confirmation; ask the USER, and on their yes run setup_world again with confirm_signin_account and signin_check." },
+        account_holder_email: { type: 'string', description: "The account whose stored Cloudflare credentials open the World's account (e.g. post@<domain>), when it is not the founder's sign-in account. Credentials are stored and read here; founder_email is the fallback." },
+        confirm_signin_account: { type: 'string', description: 'Only after the USER confirmed: the founder sign-in account, named again.' },
+        signin_check: { type: 'string', description: 'Only after the USER confirmed: the signin_check code from the previous run.' },
       },
     },
   },
@@ -3676,18 +3693,22 @@ const TOOL_DEFINITIONS = [
   {
     name: 'register_world_founder',
     description:
-      'Register (or confirm) a World Founder in the world_founders + domains registry. This makes their domain resolve in onboarding-status (domain_source=world-founder-registry), permits them in the me.<domain> login allowlist (system owner + founder), and links the World content tag. Superadmin only. Idempotent — safe to re-run. Pure D1 registry write; does NOT touch Cloudflare. Use for "connect/link user X as World Founder of domain Y" (register the user with admin_register_user first if they do not exist). A domain that already has a founder gets an ADDITIONAL founder row unless replace_founder_email is given; use that for "replace/change/transfer the founder".',
+      'Register (or confirm) a World Founder in the world_founders + domains registry. This makes their domain resolve in onboarding-status (domain_source=world-founder-registry), permits them in the me.<domain> login allowlist (system owner + founder), and links the World content tag. Superadmin only. Idempotent — safe to re-run. Pure D1 registry write; does NOT touch Cloudflare. Use for "connect/link user X as World Founder of domain Y" (register the user with admin_register_user first if they do not exist). A domain that already has a founder gets an ADDITIONAL founder row unless replace_founder_email is given; use that for "replace/change/transfer the founder". ' +
+      'TWO ROLES, keep them apart: founder_email = the account the person SIGNS IN to (they sign in by SMS, and the phone number decides the account), account_holder_email = the Cloudflare account the World\'s data lives in. ' +
+      'SIGN-IN CHECK: any call that makes an email a founder (new row or replacement) first checks that the account exists, has a VERIFIED phone, and that no other account shares the phone; it lists other accounts that may be the same person (same phone, same name, similar email). It writes NOTHING on the first call: it returns needs_signin_confirmation with a signin_check code and the sentence "This person will sign in as <account>". Put that sentence and the list to the USER and ask whether that is the account the person signs in to — never confirm on your own. On their yes, call again with the same arguments plus confirm_signin_account (the account, named) and signin_check (the code). If the result says signin_check_failed, the person cannot sign in as that account at all: register the account they do sign in to instead.',
     input_schema: {
       type: 'object',
       properties: {
-        founder_email: { type: 'string', description: "The founder's Vegvisr login email, e.g. kristoffer@vitalinnsikt.no" },
+        founder_email: { type: 'string', description: "The account the founder SIGNS IN to (the one carrying their verified phone), e.g. person@example.com. Not necessarily the World's own address or the Cloudflare account." },
+        confirm_signin_account: { type: 'string', description: 'Only after the USER confirmed it: the sign-in account, named again (must equal founder_email). Never on the first call.' },
+        signin_check: { type: 'string', description: 'Only after the USER confirmed: the signin_check code returned by the previous call.' },
         replace_founder_email: { type: 'string', description: "The CURRENT founder email on this domain to replace with founder_email. Moves that registry row to founder_email and keeps world_name, cf_account_id, hosting_model and account_holder_email. Fails, changing nothing, if that email is not a founder of the domain, if founder_email already is one, or if founder_email has no Vegvisr account. Omit to add a founder instead." },
         domain: { type: 'string', description: "The World's domain, e.g. vitalinnsikt.no" },
         world_name: { type: 'string', description: 'Display name for the World, e.g. Vitalinnsikt. Defaults to the capitalized domain stem.' },
         meta_area_tag: { type: 'string', description: "Content tag, e.g. '#VITALINNSIKT'. Defaults to '#' + the uppercased domain stem." },
         cf_account_id: { type: 'string', description: "The founder's Cloudflare account id (32 hex chars). Optional." },
         hosting_model: { type: 'string', description: "'own_account' (founder hosts in their own CF account) or 'central'. Default 'own_account'." },
-        account_holder_email: { type: 'string', description: 'CF account-holder email if different from founder_email. Optional.' },
+        account_holder_email: { type: 'string', description: "The Cloudflare account holder: the account whose stored credentials open the World's Cloudflare account. Pass it whenever it differs from the sign-in account (founder_email). Not checked for sign-in." },
       },
       required: ['founder_email', 'domain'],
     },

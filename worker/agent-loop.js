@@ -253,6 +253,7 @@ const OPENAI_AGENT_TOOL_NAMES = [
   'deploy_world_proxy', 'set_world_publish_secret', 'check_world_publish', 'setup_world_homepage',
   'publish_world_page', 'publish_all_world_pages', 'upload_world_image', 'set_world_email_template',
   'get_world_email_templates', 'preview_world_email_template', 'remove_world_email_template',
+  'compose_world_mcp_setup_email',
   'list_world_member_roles', 'set_world_member_roles',
   'grant_email_sender', 'list_email_sender_grants', 'revoke_email_sender_grant',
   'list_world_founder_templates', 'save_world_founder_template',

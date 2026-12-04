@@ -20,7 +20,9 @@ function makeEnv(configRows) {
   const writes = []
   const DB = { prepare(sql) { return { bind(...v) { return {
     async first() {
-      if (sql.includes('FROM config')) { const r = configRows[v[0]]; return r ? { cf_account_id: r } : null }
+      // Every account here can sign in (verified phone), so the founder sign-in gate is satisfied
+      // by the confirm round in register() below; the gate itself is covered by test-founder-signin.
+      if (sql.includes('FROM config')) { const r = configRows[v[0]]; return r !== undefined ? { cf_account_id: r, email: v[0], phone: '+4790000001', phone_verified_at: '2026-01-01', display_name: '' } : null }
       if (sql.includes('world_founders')) return null
       if (sql.includes('domains')) return null
       return null
@@ -31,6 +33,12 @@ function makeEnv(configRows) {
   return { env: { DB }, writes }
 }
 const CALLER = { userId: 'owner', authContext: { role: 'Superadmin', email: 'owner@example.com' } }
+// First call returns needs_signin_confirmation; the confirmed second call does the write.
+async function register(args, env) {
+  let r = await executeTool('register_world_founder', args, env)
+  if (r.needs_signin_confirmation) r = await executeTool('register_world_founder', { ...args, confirm_signin_account: args.founder_email, signin_check: r.signin_check }, env)
+  return r
+}
 
 // 1. own_account with no id anywhere: refuse, write nothing, name the argument.
 {
@@ -43,14 +51,14 @@ const CALLER = { userId: 'owner', authContext: { role: 'Superadmin', email: 'own
 // 2. the id is taken from the founder's stored credentials when the agent drops the argument.
 {
   const { env } = makeEnv({ 'alivenesslab.org@gmail.com': '077b2127436f8d047c000ecad69e4017' })
-  const r = await executeTool('register_world_founder', { ...CALLER, domain: 'alivenesslab.org', founder_email: 'alivenesslab.org@gmail.com', hosting_model: 'own_account' }, env)
+  const r = await register({ ...CALLER, domain: 'alivenesslab.org', founder_email: 'alivenesslab.org@gmail.com', hosting_model: 'own_account' }, env)
   check('a stored founder account id is used when the argument is missing', r.success !== false, JSON.stringify(r).slice(0, 200))
 }
 
 // 3. an explicit id still wins, and a central World is unaffected.
 {
-  const { env } = makeEnv({})
-  const r = await executeTool('register_world_founder', { ...CALLER, domain: 'somewhere.example', founder_email: 'a@b.com', hosting_model: 'central' }, env)
+  const { env } = makeEnv({ 'a@b.com': null })
+  const r = await register({ ...CALLER, domain: 'somewhere.example', founder_email: 'a@b.com', hosting_model: 'central' }, env)
   check('a central World without an account id is still allowed', r.success !== false, JSON.stringify(r).slice(0, 200))
 }
 

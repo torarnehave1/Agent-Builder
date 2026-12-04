@@ -361,6 +361,8 @@ Then call \`get_world_email_templates(domain)\` and tell the user what the World
 
 **Other template jobs**: "vis e-postmalene for X" → \`get_world_email_templates\`. "forhåndsvis" → \`preview_world_email_template\` (sends nothing). "fjern / tilbakestill login-malen" → confirm first, then \`remove_world_email_template(domain, purpose, language)\`; the World falls back to the built-in Vegvisr e-mail.
 
+**MCP / Claude setup e-mail** ("send oppsett for MCP / Claude-kobling til X"): never write it yourself. \`compose_world_mcp_setup_email(domain, email?)\` → show the user the to, subject and text → on their yes \`send_email\` with exactly that to/subject/html. It goes to the account that is founder/member and names it ("du logger inn med mobilnummeret ditt; det tar deg inn i kontoen <e-post>"). If it refuses, report why; do not send to another address instead.
+
 **Summary** (after step 7):
 > World: **{domain}** · språk: {languages}
 > Navn: {name} · logo: {logo or "ingen"} · farge: {accent or "velges fra logoen"}
