@@ -7,15 +7,19 @@
 //   history  the whole conversation — tool calls, tool results and thinking included — is kept
 //            here on the server and replayed unchanged on every turn. Nothing is cut to 400
 //            characters, and the browser sends only the new message.
-//   model    one model with adaptive thinking for the whole conversation; no per-message routing.
-//   cost     prompt caching: what was sent before is read back at about a tenth of the price.
+//   model    one model with adaptive thinking; no per-message routing. 'auto' is Haiku 5.5
+//            (2026-12-05); Sonnet and Opus run only when the person picks them.
+//   cost     prompt caching: what was sent before is read back at a fraction of the price. Since
+//            2026-12-05 the API also summarises a conversation that passes 50 000 tokens
+//            (server-side compaction), so a round never re-reads hundreds of thousands of tokens.
+//            The stored turns are not changed. Prices, limits and the reasons: converse-cost.js.
 //
 // The model acts as the signed-in person: their login token is the MCP server's bearer token.
 // NOTE: that token is passed to Anthropic, which makes the MCP connection on our behalf.
 import Anthropic from '@anthropic-ai/sdk'
 import { resolveAuthorizedCaller, resolveAuthorizedCallerWithCredentials } from './auth.js'
 import { isOpenAICompatibleModel } from './chat-providers.js'
-import { routeModel } from './model-router.js'
+import { COMPACT_BETA, COMPACT_TRIGGER_TOKENS, DAILY_LIMIT_USD, DAILY_LIMIT_SUPERADMIN_USD, addResponseUsage, newUsage, pickConverseModel } from './converse-cost.js'
 import { browserCommand, browserStatus } from './browser-bridge.js'
 import { runCompat, toClaudeMessages, mcp, resultText } from './converse-compat.js'
 import { closeDanglingCalls, pickMessageText, textifyForeignServerCalls } from './converse-messages.js'
@@ -31,35 +35,10 @@ const MCP_URL = 'https://knowledge.vegvisr.org/mcp'
 const MCP_NAME = 'vegr'
 const CHAT_HISTORY_API = 'https://api.vegvisr.org/chat-history'
 const MODELS = new Set(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
-export const CONVERSE_DEFAULT_MODEL = 'claude-opus-5-5'
 const MAX_TOKENS = 32000
 const MAX_RESUMES = 14 // a round ends on pause_turn (the API's own tool loop, 10 steps) or on tool calls this worker runs
 const MAX_ROW_BYTES = 1_500_000 // a D1 value holds 2 MB
-
-// ── Cost control (2026-11-24) ─────────────────────────────────────────────
-// Daily spend limits in USD, per user, summed over the UTC day. Change them here.
-export const DAILY_LIMIT_USD = 2
-export const DAILY_LIMIT_SUPERADMIN_USD = 20
-
-// USD per million tokens. Source: Anthropic's published API prices as listed in the claude-api
-// skill (cached 2026-11-03): opus-5-5 $4/$20, cache read $0.20; sonnet-5-5 $2/$10, cache read
-// $0.10; haiku-5-5 $0.10/$0.50 for prompts up to 100K. Cache write = 1.25x input (5-minute cache,
-// the documented standard). Not established, so left null (the turn then stores a null cost):
-// the exact Haiku cache-read price (an upper bound is used, see below), and every GPT/Grok/Gemini/Kimi model (prices not in this repo).
-export const PRICES = {
-  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
-  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
-  // cacheRead for Haiku is NOT published in the source above: it is set to the full input price, an
-  // upper bound (a real read costs less), so the daily cap can never be undercounted on Haiku.
-  'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.1, cacheWrite: 0.125 },
-}
-export function estimateCostUsd(model, u) {
-  const p = PRICES[model]
-  if (!p) return null
-  if (u.cacheRead && p.cacheRead == null) return null
-  if (u.cacheWrite && p.cacheWrite == null) return null
-  return (u.input * p.input + u.output * p.output + (u.cacheRead || 0) * (p.cacheRead || 0) + (u.cacheWrite || 0) * (p.cacheWrite || 0)) / 1e6
-}
+export { DAILY_LIMIT_USD, DAILY_LIMIT_SUPERADMIN_USD, PRICES, estimateCostUsd } from './converse-cost.js'
 
 // ── Per-user rules (2026-11-25) ───────────────────────────────────────────
 // A person's own rules live in a graph they own, tagged with this metaArea. Each turn the graph is
@@ -154,7 +133,8 @@ async function ensureUsageTable(db) {
   usageReady = true
 }
 async function recordUsage(env, userId, sessionId, model, usage) {
-  const cost = estimateCostUsd(model, usage)
+  // Priced request by request as the turn ran (converse-cost.js); null when a model has no price here.
+  const cost = usage.unpriced ? null : usage.costUsd
   try {
     await ensureUsageTable(env.DB)
     await env.DB.prepare(
@@ -550,12 +530,9 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
     }, 403)
   }
   const claudeKey = provider === 'anthropic' ? access.apiKey : null
-  // 'auto' (or no model): the request decides — Haiku 5.5 for simple, Sonnet 5.5 for complex
-  // (model-router.js, the same classifier /chat uses), paid with the user's key too.
-  const auto = !compat && (!askedModel || askedModel === 'auto')
-  const route = auto ? await routeModel(env, { userId: auth.userId, selected: 'auto', requestText: textOf(userContent), apiKey: claudeKey }) : null
-  const model = compat ? askedModel : route ? route.model : MODELS.has(askedModel) ? askedModel : CONVERSE_DEFAULT_MODEL
-  if (route) console.log(`[converse] route: ${model} (${route.tier}, ${route.via}: ${route.reason})`)
+  // 'auto' (or no model) is Haiku 5.5, always (2026-12-05): a classifier that sent "complex" work
+  // to Sonnet made a day cost several dollars. Sonnet and Opus run when the person picks them.
+  const model = compat ? askedModel : pickConverseModel(askedModel, MODELS)
   const grantLimit = access.dailyLimitUsd != null ? access.dailyLimitUsd : null
   const limit = grantLimit != null ? grantLimit : auth.role === 'Superadmin' ? DAILY_LIMIT_SUPERADMIN_USD : DAILY_LIMIT_USD
   const spent = await (grantLimit != null ? spentTodayOn(env, auth.userId, provider) : spentToday(env, auth.userId)).catch(() => 0)
@@ -572,7 +549,6 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
   const send = (event, data) => writer.write(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)).catch(() => {})
 
   ctx.waitUntil((async () => {
-    if (route) send('route', { selected: askedModel || 'auto', model, tier: route.tier, via: route.via, reason: route.reason })
     const started = Date.now()
     const [rules, tools] = await Promise.all([loadUserRules(env, token, auth.userId), loadToolCatalog(env, token, auth.userId)])
     const browser = await browserStatus(env, auth.userId).catch(() => ({ connected: false }))
@@ -590,13 +566,13 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
     const serverLabel = new Map(conn.active.map((c) => [c.serverName, c.label]))
     const shownName = (name, server) => (server && server !== MCP_NAME ? `${serverLabel.get(server) || server}: ${name}` : name)
     if (rules) send('rules', { graphId: rules.graphId, title: rules.title, chars: rules.text.length })
-    const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    const usage = newUsage()
     let usageSent = false
     const sendUsage = async () => {
       if (usageSent) return
       usageSent = true
       const costUsd = await recordUsage(env, auth.userId, sessionId, model, usage)
-      send('usage', { ...usage, model, ms: Date.now() - started, costUsd })
+      send('usage', { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, model, ms: Date.now() - started, costUsd })
     }
     try {
       await ensureTable(env.DB)
@@ -626,6 +602,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
         usage.output += r.usage.output
         usage.cacheRead += r.usage.cacheRead || 0
         usage.cacheWrite += r.usage.cacheWrite || 0
+        usage.unpriced = true // GPT, Grok, Gemini, Kimi: no prices in this repo
         if (r.stopReason === 'pause_turn') send('error', { error: 'The work is not finished: it stopped after many tool steps. Ask it to continue.' })
         await sendUsage()
         send('done', { stopReason: r.stopReason })
@@ -641,6 +618,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
       const today = new Date().toISOString().slice(0, 10)
       let stopReason = null
       let said = false
+      let overLimit = false
       for (let round = 0; round <= MAX_RESUMES; round++) {
         // The MCP connector lists the server's tools before the model starts; that call sometimes fails
         // with "MCP server closed connection mid-response" (HTTP 400). Nothing has been streamed then, so the
@@ -652,13 +630,17 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
             const stream = client.beta.messages.stream({
               model,
               max_tokens: MAX_TOKENS,
-              betas: ['mcp-client-2025-11-20'],
+              betas: ['mcp-client-2025-11-20', COMPACT_BETA],
+              // Past the trigger the API writes a summary and carries on from it; what came before
+              // is no longer read (or paid for) on later rounds.
+              context_management: { edits: [{ type: 'compact_20260112', trigger: { type: 'input_tokens', value: COMPACT_TRIGGER_TOKENS } }] },
               thinking: { type: 'adaptive', display: 'summarized' },
               output_config: { effort: 'medium' },
               cache_control: { type: 'ephemeral' },
               system: [
                 { type: 'text', text: SYSTEM + catalogBlock(tools) + connectorCatalogBlock(conn) + (browser.connected ? BROWSER_RULE : '') + (github ? githubRule(github) : '') + (hasDropbox ? dropboxRule : '') + (hasTripletex ? tripletexWriteRule : '') + rulesBlock(rules) },
-                { type: 'text', text: `Today is ${today} (UTC). The signed-in person is ${auth.email || auth.userId}.` },
+                // A cache breakpoint of its own: the system prompt and tools stay cached when a summary replaces the conversation.
+                { type: 'text', text: `Today is ${today} (UTC). The signed-in person is ${auth.email || auth.userId}.`, cache_control: { type: 'ephemeral' } },
               ],
               mcp_servers: [{ type: 'url', url: MCP_URL, name: MCP_NAME, authorization_token: token }, ...connectorServers(conn)],
               tools: [
@@ -685,6 +667,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
               } else if (ev.type === 'content_block_start') {
                 const b = ev.content_block
                 if (b.type === 'thinking') send('thinking', {})
+                else if (b.type === 'compaction') send('compacted', {})
                 else if (b.type === 'mcp_tool_use' || b.type === 'server_tool_use') {
                   const shown = shownName(b.name, b.server_name)
                   open.set(ev.index, { id: b.id, name: shown, json: '', input: b.input })
@@ -733,10 +716,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
             throw e
           }
         }
-        usage.input += final.usage?.input_tokens || 0
-        usage.output += final.usage?.output_tokens || 0
-        usage.cacheRead += final.usage?.cache_read_input_tokens || 0
-        usage.cacheWrite += final.usage?.cache_creation_input_tokens || 0
+        addResponseUsage(usage, model, final.usage)
         stopReason = final.stop_reason
         // The whole content goes back unchanged on the next request: thinking blocks, tool calls
         // and tool results included. That is what the model's next answer rests on.
@@ -749,13 +729,16 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
           messages.push(results)
           await saveTurn(env, key, sessionId, auth.userId, results)
           said = said || final.content.some((b) => b.type === 'text' && b.text.trim())
+          // The limit holds inside a message too: many tool rounds cannot run a day's budget out.
+          if (spent + usage.costUsd >= limit) { overLimit = true; break }
           continue
         }
         said = said || final.content.some((b) => b.type === 'text' && b.text.trim())
         if (stopReason !== 'pause_turn') break
       }
       if (!said && stopReason === 'end_turn') send('error', { error: 'The model ended the turn without writing an answer. Ask again.' })
-      if (stopReason === 'tool_use') send('error', { error: 'The work is not finished: it stopped after many tool steps. Ask it to continue.' })
+      if (overLimit) send('error', { error: `Daglig grense nådd under arbeidet: $${(spent + usage.costUsd).toFixed(2)} av $${limit.toFixed(2)} i dag (UTC). Arbeidet stoppet her; det som er gjort, står.` })
+      else if (stopReason === 'tool_use') send('error', { error: 'The work is not finished: it stopped after many tool steps. Ask it to continue.' })
       if (stopReason === 'refusal') send('error', { error: 'The model declined this request.' })
       else if (stopReason === 'max_tokens') send('error', { error: 'The answer was cut off at the length limit. Ask it to continue.' })
       else if (stopReason === 'pause_turn') send('error', { error: 'The work is not finished: it stopped after many tool steps. Ask it to continue.' })
@@ -815,6 +798,8 @@ export async function handleConverseUsage(request, env, corsHeaders) {
   const sum = (rows) => rows.reduce((t, r) => t + (r.costUsd || 0), 0)
   const d = await q(today)
   const m = await q(`${month}%`)
-  const limit = auth.role === 'Superadmin' ? DAILY_LIMIT_SUPERADMIN_USD : DAILY_LIMIT_USD
+  // The limit /converse enforces: the grant's own (Access panel) when it has one, else by role.
+  const access = await checkProviderAccess(env, auth.userId, 'anthropic').catch(() => null)
+  const limit = access?.dailyLimitUsd != null ? access.dailyLimitUsd : auth.role === 'Superadmin' ? DAILY_LIMIT_SUPERADMIN_USD : DAILY_LIMIT_USD
   return json({ today: { byModel: d, costUsd: sum(d) }, month: { byModel: m, costUsd: sum(m) }, dailyLimitUsd: limit })
 }
