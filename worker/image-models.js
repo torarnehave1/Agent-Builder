@@ -68,7 +68,11 @@ export const IMAGE_MODEL_LIMITS = {
   },
 }
 
-export const DEFAULT_IMAGE_MODEL = '@cf/bytedance/stable-diffusion-xl-lightning'
+// Lucid Origin since 2026-12-05. SDXL Lightning was the default until Cloudflare deprecated it on
+// 2026-11-20 (error 5028), which broke every generate_image call that named no model. The MCP
+// server's generate_node_image (dev-worker/images-service.js) already defaulted to Lucid Origin,
+// so both surfaces now make the same picture from the same prompt.
+export const DEFAULT_IMAGE_MODEL = '@cf/leonardo/lucid-origin'
 
 /**
  * Quality as a NAMED level, because the step ceiling is different for every model — 20 for SDXL
