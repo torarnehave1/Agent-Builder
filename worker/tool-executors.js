@@ -27,7 +27,7 @@ import { runKgSubagent } from './kg-subagent.js'
 import { runChatbotSubagent } from './chatbot-subagent.js'
 import { runChatSubagent } from './chat-subagent.js'
 import { DEFAULT_MODEL, MODELS } from './models.js'
-import { buildImageInput, imageBytesFrom } from './image-models.js'
+import { buildImageInput, imageBytesFrom, imageModelInput, sniffImageType } from './image-models.js'
 import { runBotSubagent } from './bot-subagent.js'
 import { runAgentBuilderSubagent } from './agent-builder-subagent.js'
 import { runVideoSubagent } from './video-subagent.js'
@@ -14072,7 +14072,7 @@ async function executeGenerateImage(input, env) {
   // (2026-09-04: a 16:9 request came back square, twice). buildImageInput forwards them, rounds
   // each side to a multiple of 8 and clamps it to the model's own range, and reports a
   // negative_prompt the model has no field for instead of sending it to be ignored in silence.
-  const built = buildImageInput(null, {
+  const built = buildImageInput(input.model || null, {
     prompt: input.prompt,
     width: input.width,
     height: input.height,
@@ -14085,7 +14085,7 @@ async function executeGenerateImage(input, env) {
 
   let imageResponse
   try {
-    imageResponse = await env.AI.run(imageModel, aiInput)
+    imageResponse = await env.AI.run(imageModel, imageModelInput(imageModel, aiInput))
   } catch (aiErr) {
     console.error('[generate_image] env.AI.run() threw:', aiErr?.name, aiErr?.message)
     throw new Error(`Workers AI error (${imageModel}): ${aiErr?.message || String(aiErr)}`)
@@ -14095,11 +14095,13 @@ async function executeGenerateImage(input, env) {
 
   const buffer = await imageBytesFrom(imageResponse)
 
-  // Validate JPEG magic bytes: 0xFF 0xD8
-  console.log(`[generate_image] model=${imageModel} buffer size=${buffer.length} firstBytes=[${buffer[0]},${buffer[1]},${buffer[2]}]`)
-  if (buffer.length < 100 || buffer[0] !== 0xFF || buffer[1] !== 0xD8) {
+  // The bytes say what they are (JPEG, PNG or WebP); anything else is an error text in place of
+  // an image and must not be stored under an image URL.
+  const imageType = sniffImageType(buffer)
+  console.log(`[generate_image] model=${imageModel} buffer size=${buffer.length} type=${imageType?.ext || 'none'}`)
+  if (buffer.length < 100 || !imageType) {
     const preview = new TextDecoder().decode(buffer.slice(0, 200))
-    console.error('[generate_image] Not a JPEG — got:', preview)
+    console.error('[generate_image] Not an image — got:', preview)
     throw new Error(`Workers AI returned non-image data: ${preview.slice(0, 100)}`)
   }
 
@@ -14108,7 +14110,7 @@ async function executeGenerateImage(input, env) {
   // Upload via FormData — photos-worker /upload expects multipart form with a 'file' field
   const basename = `${modelSlug}-${Date.now()}`
   const formData = new FormData()
-  formData.append('file', new File([buffer], `${basename}.jpg`, { type: 'image/jpeg' }))
+  formData.append('file', new File([buffer], `${basename}.${imageType.ext}`, { type: imageType.mime }))
   formData.append('filename', basename)
   formData.append('album', 'agent-generated')
 

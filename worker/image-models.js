@@ -54,6 +54,54 @@ export const IMAGE_MODEL_LIMITS = {
     steps: { min: 1, max: 50 },
     qualitySteps: { draft: 10, high: 35, max: 50 },
   },
+  // FLUX.2 (added 2026-12-05), from Cloudflare's launch posts — the model pages' schema says
+  // only `multipart`:
+  //   developers.cloudflare.com/changelog/post/2026-01-15-flux-2-klein-4b-workers-ai/
+  //   developers.cloudflare.com/changelog/post/2026-01-28-flux-2-klein-9b-workers-ai/
+  //   developers.cloudflare.com/changelog/post/2025-11-25-flux-2-dev-workers-ai/
+  // All three: MULTIPART form data even for a bare prompt (see imageModelInput); width/height
+  // 256-1920 (default 1024x768); guidance with no documented range; seed; no negative prompt;
+  // the answer is { image: '<base64>' }. The klein models are distilled: steps is fixed at 4
+  // and cannot be sent (`steps: null`). flux-2-dev takes `steps`, not `num_steps`, and documents
+  // no range — 1-50 is OUR guard. Same rows as the MCP server (dev-worker/images-service.js).
+  // Price per 1024x1024 image that day: klein-4b about $0.001, klein-9b $0.015, dev $0.0016 per
+  // step; Lucid Origin about $0.03.
+  '@cf/black-forest-labs/flux-2-klein-4b': {
+    label: 'FLUX.2 klein 4B',
+    multipart: true,
+    negativePrompt: false,
+    baseSize: 1024,
+    minSide: 256,
+    maxSide: 1920,
+    guidance: null,
+    steps: null,
+    fixedSteps: 4,
+    qualitySteps: {},
+  },
+  '@cf/black-forest-labs/flux-2-klein-9b': {
+    label: 'FLUX.2 klein 9B',
+    multipart: true,
+    negativePrompt: false,
+    baseSize: 1024,
+    minSide: 256,
+    maxSide: 1920,
+    guidance: null,
+    steps: null,
+    fixedSteps: 4,
+    qualitySteps: {},
+  },
+  '@cf/black-forest-labs/flux-2-dev': {
+    label: 'FLUX.2 dev',
+    multipart: true,
+    negativePrompt: false,
+    baseSize: 1024,
+    minSide: 256,
+    maxSide: 1920,
+    guidance: null,
+    stepsParam: 'steps',
+    steps: { min: 1, max: 50 },
+    qualitySteps: { draft: 12, high: 35, max: 50 },
+  },
 }
 
 export const DEFAULT_IMAGE_MODEL = '@cf/leonardo/lucid-origin'
@@ -78,6 +126,38 @@ export function resolveImageModel(asked) {
     return { model: DEFAULT_IMAGE_MODEL, note: `${asked.split('/').pop()} is no longer available (${RETIRED_IMAGE_MODELS[asked]}). Used ${label} instead.` }
   }
   return { model: asked || DEFAULT_IMAGE_MODEL, note: null }
+}
+
+/**
+ * The object env.AI.run takes for `model`, from the plain fields buildImageInput made.
+ *
+ * Most models take the fields as they are. The FLUX.2 models take them as multipart form data,
+ * "even if you just have a prompt" (Cloudflare's launch post): each field a form value, the form
+ * serialised through a Response so the boundary lands in the content type, and that stream
+ * handed over as { multipart: { body, contentType } }.
+ */
+export function imageModelInput(model, fields) {
+  if (!IMAGE_MODEL_LIMITS[model]?.multipart) return fields
+  const form = new FormData()
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== null && value !== undefined) form.append(key, String(value))
+  }
+  const carrier = new Response(form)
+  return { multipart: { body: carrier.body, contentType: carrier.headers.get('content-type') } }
+}
+
+/**
+ * What kind of picture the bytes are, or null when they are not a picture. Asked of the bytes
+ * because nothing documents which model emits PNG rather than JPEG; null is how an error text
+ * returned in place of an image is caught before it is stored under an image URL.
+ */
+export function sniffImageType(bytes) {
+  if (!bytes || bytes.length < 12) return null
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { ext: 'jpg', mime: 'image/jpeg' }
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return { ext: 'png', mime: 'image/png' }
+  const tag = String.fromCharCode(...bytes.slice(0, 4)) + String.fromCharCode(...bytes.slice(8, 12))
+  if (tag === 'RIFFWEBP') return { ext: 'webp', mime: 'image/webp' }
+  return null
 }
 
 /**
@@ -188,8 +268,11 @@ export function buildImageInput(model, body = {}) {
       ? (limits.qualitySteps?.[body.quality] ?? null)
       : null
   const wantSteps = hasExplicitSteps ? Math.round(numSteps) : fromQuality
-  if (wantSteps !== null) {
-    input.num_steps = Math.min(limits.steps.max, Math.max(limits.steps.min, wantSteps))
+  // A distilled model (limits.steps null) runs a fixed count: nothing is sent, and a caller who
+  // asked for a count or a quality level is told it did nothing.
+  const stepsIgnored = !limits.steps && (hasExplicitSteps || Boolean(body.quality && body.quality !== 'standard'))
+  if (wantSteps !== null && limits.steps) {
+    input[limits.stepsParam || 'num_steps'] = Math.min(limits.steps.max, Math.max(limits.steps.min, wantSteps))
   }
 
   const seed = Number(body.seed)
@@ -197,5 +280,5 @@ export function buildImageInput(model, body = {}) {
     input.seed = Math.max(0, Math.round(seed))
   }
 
-  return { model: resolved, modelNote, limits, prompt: cleanPrompt, input, negativePromptIgnored }
+  return { model: resolved, modelNote, limits, prompt: cleanPrompt, input, negativePromptIgnored, stepsIgnored }
 }

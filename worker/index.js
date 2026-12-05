@@ -35,7 +35,7 @@ import { handleWorldContacts, worldOriginCors } from './world-contacts.js'
 import { handleWorldReports } from './world-reports.js'
 import { handleWorldPayments } from './world-payments.js'
 import { handleWorldCourse } from './world-course.js'
-import { buildImageInput, imageBytesFrom } from './image-models.js'
+import { buildImageInput, imageBytesFrom, imageModelInput, sniffImageType } from './image-models.js'
 import { buildGithubAuthorizeUrl, exchangeGithubCode, saveGithubConnection, getGithubConnection, disconnectGithub, setGithubReadOnly, disconnectGithubByAccountLogin, disconnectGithubByInstallationId, verifyGithubWebhookSignature } from './github.js'
 import { affiliationEdges, interactionEdges, buildNetwork, resolveNames, loadLayout, saveLayout } from './network-analysis.js'
 import { buildInstagramAuthorizeUrl, connectInstagram, getInstagramConnection, getInstagramConnectionByIgUserId, disconnectInstagram, verifyInstagramWebhookSignature, subscribeAccountToWebhooks, getAccountSubscriptions, sendInstagramMessage, ingestInboundMessage, getThreadByGroupId, relayGroupMessageToInstagram, replyWindowState, backfillThreadParticipant } from './instagram.js'
@@ -5304,15 +5304,21 @@ export default {
           return new Response(JSON.stringify({ error: built.error, supported: built.supported }), { status: 400, headers: corsHeaders })
         }
         // built.model, not body.model: a retired model is run on the default, and modelNote says so.
-        const { model: imageModel, modelNote, input: imageInput, prompt, negativePromptIgnored } = built
+        const { model: imageModel, modelNote, input: imageInput, prompt, negativePromptIgnored, stepsIgnored } = built
 
-        const imageResponse = await env.AI.run(imageModel, imageInput)
+        const imageResponse = await env.AI.run(imageModel, imageModelInput(imageModel, imageInput))
 
         // The two response shapes are NOT interchangeable, confirmed by real calls on 2026-09-30:
         //   Lucid Origin  → application/json, { image: '<base64 JPEG>' }
         //   Phoenix 1.0   → image/jpeg, raw bytes (ReadableStream over the binding), like SDXL
         // Both branches below are live paths, not defensive padding.
         const buffer = await imageBytesFrom(imageResponse)
+        // JPEG from the Leonardo models; the FLUX.2 models are not documented either way, so the
+        // bytes decide the stored extension and type.
+        const imageType = sniffImageType(buffer)
+        if (!imageType) {
+          return new Response(JSON.stringify({ error: `${imageModel} returned non-image data` }), { status: 502, headers: corsHeaders })
+        }
 
         // The stored name is derived from the model that actually made the image. It was
         // hardcoded to "sdxl-", which mislabelled every Lucid Origin file in the album and
@@ -5320,7 +5326,7 @@ export default {
         const modelSlug = imageModel.split('/').pop().replace(/[^a-z0-9.-]+/gi, '-')
         const basename = `${modelSlug}-${Date.now()}`
         const formData = new FormData()
-        formData.append('file', new File([buffer], `${basename}.jpg`, { type: 'image/jpeg' }))
+        formData.append('file', new File([buffer], `${basename}.${imageType.ext}`, { type: imageType.mime }))
         formData.append('filename', basename)
         formData.append('album', 'agent-generated')
 
@@ -5361,7 +5367,8 @@ export default {
           height: imageInput.height,
           negative_prompt: imageInput.negative_prompt ?? null,
           guidance: imageInput.guidance ?? null,
-          num_steps: imageInput.num_steps ?? null,
+          num_steps: imageInput.num_steps ?? imageInput.steps ?? null,
+          ...(stepsIgnored ? { steps_note: `${imageModel.split('/').pop()} always runs ${built.limits.fixedSteps} steps; the step count or quality level asked for was not sent.` } : {}),
           seed: imageInput.seed ?? null,
           ...(negativePromptIgnored
             ? { warning: `${imageModel} has no negative_prompt parameter — that field was not sent.` }

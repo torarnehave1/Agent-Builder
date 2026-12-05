@@ -594,11 +594,12 @@ interface ImageModelCapabilities {
   label: string;
   negativePrompt: boolean;
   guidance: { min: number; max: number; default: number } | null;
-  steps: { min: number; max: number; default: number | null };
+  // null: a distilled model with a fixed step count — no steps field is shown or sent.
+  steps: { min: number; max: number; default: number | null } | null;
   // What a named quality level costs on THIS model. The numbers differ because the ceilings do —
   // 20 steps is "max" for SDXL Lightning and barely past "draft" for Phoenix. Mirrors
   // qualitySteps in worker/image-models.js, which is the authority.
-  qualitySteps: { draft: number; high: number; max: number };
+  qualitySteps: { draft: number; high: number; max: number } | null;
 }
 
 // Quality is offered as a level rather than a number so the same choice means the same THING on
@@ -628,6 +629,29 @@ const IMAGE_MODEL_CAPABILITIES: Record<string, ImageModelCapabilities> = {
     guidance: { min: 2, max: 10, default: 2 },
     steps: { min: 1, max: 50, default: 25 },
     qualitySteps: { draft: 10, high: 35, max: 50 },
+  },
+  // FLUX.2 (2026-12-05). Mirrors worker/image-models.js: no negative prompt, no documented
+  // guidance range (so no guidance field), 256-1920 px. The klein models always run 4 steps.
+  '@cf/black-forest-labs/flux-2-klein-4b': {
+    label: 'FLUX.2 klein 4B',
+    negativePrompt: false,
+    guidance: null,
+    steps: null,
+    qualitySteps: null,
+  },
+  '@cf/black-forest-labs/flux-2-klein-9b': {
+    label: 'FLUX.2 klein 9B',
+    negativePrompt: false,
+    guidance: null,
+    steps: null,
+    qualitySteps: null,
+  },
+  '@cf/black-forest-labs/flux-2-dev': {
+    label: 'FLUX.2 dev',
+    negativePrompt: false,
+    guidance: null,
+    steps: { min: 1, max: 50, default: null },
+    qualitySteps: { draft: 12, high: 35, max: 50 },
   },
 };
 
@@ -2707,7 +2731,7 @@ export default function VegvisrAgentChat({ userId, model = '@cf/meta/llama-4-sco
                         // The step count is shown IN the option, per model, so switching from
                         // Lucid Origin to SDXL Lightning visibly changes what "Max" costs
                         // instead of the label quietly meaning something else.
-                        const steps = preset.id === 'standard' ? null : imageCaps?.qualitySteps[preset.id] ?? null;
+                        const steps = preset.id === 'standard' ? null : imageCaps?.qualitySteps?.[preset.id] ?? null;
                         return (
                           <option key={preset.id} value={preset.id} className="bg-slate-900 text-white">
                             {steps ? `${preset.label} — ${steps} steps` : `${preset.label} (model default)`}

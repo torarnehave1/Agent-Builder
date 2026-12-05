@@ -4765,6 +4765,11 @@ const PROFF_TOOLS = [
           type: 'integer',
           description: 'Height in pixels (256–2048, rounded to a multiple of 8; default 1120)'
         },
+        model: {
+          type: 'string',
+          enum: ['@cf/leonardo/lucid-origin', '@cf/leonardo/phoenix-1.0', '@cf/black-forest-labs/flux-2-klein-4b', '@cf/black-forest-labs/flux-2-klein-9b', '@cf/black-forest-labs/flux-2-dev'],
+          description: 'Which Workers AI model. Omit for the default, Lucid Origin. flux-2-klein-4b is the cheapest and fastest (about $0.001 an image); flux-2-klein-9b the same with better quality; flux-2-dev the most detailed and slowest; phoenix-1.0 is the only one that takes negative_prompt. Choose one only when the user names it, asks for FLUX, or asks for a cheap draft.'
+        },
         seed: {
           type: 'integer',
           description: 'Random seed for reproducibility'

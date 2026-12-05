@@ -198,6 +198,33 @@ const MODELS = [
     badge: 'Image Gen',
     badgeColor: 'bg-pink-500/20 text-pink-300',
   },
+  {
+    id: '@cf/black-forest-labs/flux-2-klein-4b',
+    name: 'FLUX.2 klein 4B',
+    description: 'Black Forest Labs. Cheapest and fastest image model: fixed 4 steps, about $0.001 per 1024x1024 image. No negative prompt.',
+    inputCost: 0,
+    outputCost: 0,
+    badge: 'Image Gen',
+    badgeColor: 'bg-pink-500/20 text-pink-300',
+  },
+  {
+    id: '@cf/black-forest-labs/flux-2-klein-9b',
+    name: 'FLUX.2 klein 9B',
+    description: 'Black Forest Labs. Fixed 4 steps like klein 4B, better quality. $0.015 per 1024x1024 image. No negative prompt.',
+    inputCost: 0,
+    outputCost: 0,
+    badge: 'Image Gen',
+    badgeColor: 'bg-pink-500/20 text-pink-300',
+  },
+  {
+    id: '@cf/black-forest-labs/flux-2-dev',
+    name: 'FLUX.2 dev',
+    description: 'Black Forest Labs. Most detailed and slowest; priced per step (about $0.04 per 1024x1024 image at 25 steps). No negative prompt.',
+    inputCost: 0,
+    outputCost: 0,
+    badge: 'Image Gen',
+    badgeColor: 'bg-pink-500/20 text-pink-300',
+  },
 ];
 
 const STORAGE_KEY = 'agent_builder_model';

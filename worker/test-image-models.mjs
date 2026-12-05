@@ -155,11 +155,14 @@ for (const empty of ['', '   ', undefined, null]) {
 
 // 10. No model's input ever carries a field outside that model's documented schema.
 {
+  // `steps` is FLUX.2 dev's own name for the step count; no other model may carry it.
   const ALLOWED = new Set(['prompt', 'width', 'height', 'negative_prompt', 'guidance', 'num_steps', 'seed'])
   const kitchenSink = { prompt: 'x', negative_prompt: 'y', guidance: 5, num_steps: 10, seed: 1, width: 900, height: 900, strength: 0.5, nonsense: true }
   for (const model of Object.keys(IMAGE_MODEL_LIMITS)) {
     const r = buildImageInput(model, kitchenSink)
-    const extra = Object.keys(r.input).filter(k => !ALLOWED.has(k))
+    const stepsKey = IMAGE_MODEL_LIMITS[model].stepsParam || 'num_steps'
+    const extra = Object.keys(r.input).filter(k => !ALLOWED.has(k) && !(k === 'steps' && stepsKey === 'steps'))
+    check(`  ${IMAGE_MODEL_LIMITS[model].label} carries its step count only under its own name`, !(stepsKey === 'steps' && 'num_steps' in r.input), JSON.stringify(r.input))
     check(`${IMAGE_MODEL_LIMITS[model].label} sends no undocumented field`, extra.length === 0, extra.join(', '))
     if (!IMAGE_MODEL_LIMITS[model].negativePrompt) {
       check(`  ${IMAGE_MODEL_LIMITS[model].label} still has no negative_prompt under a full body`,
@@ -177,25 +180,38 @@ for (const empty of ['', '   ', undefined, null]) {
   for (const model of Object.keys(IMAGE_MODEL_LIMITS)) {
     const limits = IMAGE_MODEL_LIMITS[model]
 
+    // A distilled model (steps: null) runs a fixed count: no level and no number reaches it, and
+    // the caller is told so instead of being shown a setting that does nothing.
+    if (!limits.steps) {
+      for (const body of [{ quality: 'max' }, { num_steps: 30 }, { steps: 30 }]) {
+        const fixed = buildImageInput(model, { prompt: 'x', ...body })
+        check(`${limits.label}: ${JSON.stringify(body)} sends no step count`, !('num_steps' in fixed.input) && !('steps' in fixed.input), JSON.stringify(fixed.input))
+        check(`  ${limits.label}: and says it was ignored`, fixed.stepsIgnored === true, String(fixed.stepsIgnored))
+      }
+      check(`${limits.label}: nothing asked, nothing flagged`, buildImageInput(model, { prompt: 'x' }).stepsIgnored === false)
+      continue
+    }
+    const key = limits.stepsParam || 'num_steps'
+
     const max = buildImageInput(model, { prompt: 'x', quality: 'max' })
     check(`${limits.label}: quality max reaches its own ceiling of ${limits.steps.max}`,
-      max.input.num_steps === limits.steps.max, JSON.stringify(max.input))
+      max.input[key] === limits.steps.max, JSON.stringify(max.input))
 
     const standard = buildImageInput(model, { prompt: 'x', quality: 'standard' })
     check(`${limits.label}: quality standard sends no step count`,
-      !('num_steps' in standard.input), JSON.stringify(standard.input))
+      !(key in standard.input), JSON.stringify(standard.input))
 
     for (const level of IMAGE_QUALITY_LEVELS) {
       if (level === 'standard') continue
       const r = buildImageInput(model, { prompt: 'x', quality: level })
-      const n = r.input.num_steps
+      const n = r.input[key]
       check(`  ${limits.label}: quality ${level} lands inside ${limits.steps.min}-${limits.steps.max}`,
         Number.isInteger(n) && n >= limits.steps.min && n <= limits.steps.max, JSON.stringify(r.input))
     }
 
-    const explicit = buildImageInput(model, { prompt: 'x', quality: 'draft', num_steps: 7 })
-    check(`  ${limits.label}: an explicit num_steps overrides the named level`,
-      explicit.input.num_steps === 7, JSON.stringify(explicit.input))
+    const explicit = buildImageInput(model, { prompt: 'x', quality: 'draft', [key]: 7 })
+    check(`  ${limits.label}: an explicit step count overrides the named level`,
+      explicit.input[key] === 7, JSON.stringify(explicit.input))
   }
 
   // An unknown level must not be guessed at, and must not become a step count.
@@ -205,9 +221,11 @@ for (const empty of ['', '   ', undefined, null]) {
 
   // draft really is cheaper than max, per model — otherwise the label is a lie.
   for (const model of Object.keys(IMAGE_MODEL_LIMITS)) {
-    const d = buildImageInput(model, { prompt: 'x', quality: 'draft' }).input.num_steps
-    const h = buildImageInput(model, { prompt: 'x', quality: 'high' }).input.num_steps
-    const m = buildImageInput(model, { prompt: 'x', quality: 'max' }).input.num_steps
+    if (!IMAGE_MODEL_LIMITS[model].steps) continue // fixed step count: no levels to order
+    const key = IMAGE_MODEL_LIMITS[model].stepsParam || 'num_steps'
+    const d = buildImageInput(model, { prompt: 'x', quality: 'draft' }).input[key]
+    const h = buildImageInput(model, { prompt: 'x', quality: 'high' }).input[key]
+    const m = buildImageInput(model, { prompt: 'x', quality: 'max' }).input[key]
     check(`  ${IMAGE_MODEL_LIMITS[model].label}: draft < high < max (${d} < ${h} < ${m})`,
       d < h && h < m, `${d} ${h} ${m}`)
   }
@@ -271,6 +289,37 @@ for (const empty of ['', '   ', undefined, null]) {
   const code = fn.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
   check('executeGenerateImage builds its request with buildImageInput', code.includes('buildImageInput('), '')
   check('  and names no model id of its own', !code.includes('@cf/'), '')
+}
+
+// 16. FLUX.2 (2026-12-05): multipart form data, 256-1920 px, no negative prompt; the fields
+// reach the binding as form values, and an unset one is not sent as the text "null".
+{
+  const KLEIN = '@cf/black-forest-labs/flux-2-klein-4b'
+  const DEV = '@cf/black-forest-labs/flux-2-dev'
+  const { imageModelInput, sniffImageType } = await import('./image-models.js')
+  const k = buildImageInput(KLEIN, { prompt: 'a fjord', width: 4000, height: 1001, seed: 0, negative_prompt: 'text', guidance: 3.5 })
+  check('klein: sides clamp to 1920 and round to 8', k.input.width === 1920 && k.input.height === 1000, JSON.stringify(k.input))
+  check('klein: negative_prompt is not sent and is reported', !('negative_prompt' in k.input) && k.negativePromptIgnored === true, JSON.stringify(k.input))
+  check('klein: seed 0 and guidance are kept', k.input.seed === 0 && k.input.guidance === 3.5, JSON.stringify(k.input))
+  const d = buildImageInput(DEV, { prompt: 'x', num_steps: 500 })
+  check('dev: the step count is sent as `steps`, clamped to 50', d.input.steps === 50 && !('num_steps' in d.input), JSON.stringify(d.input))
+
+  check('a model that takes plain fields gets them unchanged', imageModelInput(LUCID, k.input) === k.input)
+  const sent = imageModelInput(KLEIN, { ...k.input, extra: null })
+  check('FLUX.2 gets { multipart: { body, contentType } } and nothing else', Object.keys(sent).join() === 'multipart' && /^multipart\/form-data; boundary=/.test(sent.multipart.contentType), JSON.stringify(Object.keys(sent)))
+  const form = await new Response(sent.multipart.body, { headers: { 'content-type': sent.multipart.contentType } }).formData()
+  check('  the form carries prompt, width, height, seed', form.get('prompt') === 'a fjord' && form.get('width') === '1920' && form.get('height') === '1000' && form.get('seed') === '0', JSON.stringify([...form.entries()]))
+  check('  and a null field is left out', !form.has('extra'))
+
+  check('JPEG bytes are recognised', sniffImageType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8]))?.ext === 'jpg')
+  check('PNG bytes are recognised', sniffImageType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]))?.ext === 'png')
+  check('an error text is not an image', sniffImageType(new TextEncoder().encode('{"error":"nope nope"}')) === null)
+
+  // The generate_image tool's `model` enum offers exactly the models this table can run.
+  const defs = await import('./tool-definitions.js')
+  const tool = Object.values(defs).filter(Array.isArray).flat().find((t) => t && t.name === 'generate_image')
+  const offered = tool.input_schema.properties.model.enum
+  check('generate_image offers exactly the models in the table', [...offered].sort().join() === Object.keys(IMAGE_MODEL_LIMITS).sort().join(), offered.join())
 }
 
 console.log(failures === 0 ? '\nAll image-model checks passed.' : `\n${failures} check(s) failed.`)
