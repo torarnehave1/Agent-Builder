@@ -35,7 +35,7 @@ import { handleWorldContacts, worldOriginCors } from './world-contacts.js'
 import { handleWorldReports } from './world-reports.js'
 import { handleWorldPayments } from './world-payments.js'
 import { handleWorldCourse } from './world-course.js'
-import { buildImageInput, DEFAULT_IMAGE_MODEL } from './image-models.js'
+import { buildImageInput, imageBytesFrom } from './image-models.js'
 import { buildGithubAuthorizeUrl, exchangeGithubCode, saveGithubConnection, getGithubConnection, disconnectGithub, setGithubReadOnly, disconnectGithubByAccountLogin, disconnectGithubByInstallationId, verifyGithubWebhookSignature } from './github.js'
 import { affiliationEdges, interactionEdges, buildNetwork, resolveNames, loadLayout, saveLayout } from './network-analysis.js'
 import { buildInstagramAuthorizeUrl, connectInstagram, getInstagramConnection, getInstagramConnectionByIgUserId, disconnectInstagram, verifyInstagramWebhookSignature, subscribeAccountToWebhooks, getAccountSubscriptions, sendInstagramMessage, ingestInboundMessage, getThreadByGroupId, relayGroupMessageToInstagram, replyWindowState, backfillThreadParticipant } from './instagram.js'
@@ -5299,12 +5299,12 @@ export default {
         const userId = callerAuth.userId || 'unknown'
 
         const startTime = Date.now()
-        const imageModel = body.model || DEFAULT_IMAGE_MODEL
-        const built = buildImageInput(imageModel, body)
+        const built = buildImageInput(body.model, body)
         if (built.error) {
           return new Response(JSON.stringify({ error: built.error, supported: built.supported }), { status: 400, headers: corsHeaders })
         }
-        const { input: imageInput, prompt, negativePromptIgnored } = built
+        // built.model, not body.model: a retired model is run on the default, and modelNote says so.
+        const { model: imageModel, modelNote, input: imageInput, prompt, negativePromptIgnored } = built
 
         const imageResponse = await env.AI.run(imageModel, imageInput)
 
@@ -5312,18 +5312,7 @@ export default {
         //   Lucid Origin  → application/json, { image: '<base64 JPEG>' }
         //   Phoenix 1.0   → image/jpeg, raw bytes (ReadableStream over the binding), like SDXL
         // Both branches below are live paths, not defensive padding.
-        let buffer
-        if (imageResponse && typeof imageResponse === 'object' && 'image' in imageResponse) {
-          // Base64 response (Lucid Origin)
-          const base64 = imageResponse.image
-          const binaryStr = atob(base64)
-          buffer = new Uint8Array(binaryStr.length)
-          for (let i = 0; i < binaryStr.length; i++) buffer[i] = binaryStr.charCodeAt(i)
-        } else {
-          // Stream / raw bytes (SDXL Lightning, Phoenix 1.0)
-          const arrayBuffer = await new Response(imageResponse).arrayBuffer()
-          buffer = new Uint8Array(arrayBuffer)
-        }
+        const buffer = await imageBytesFrom(imageResponse)
 
         // The stored name is derived from the model that actually made the image. It was
         // hardcoded to "sdxl-", which mislabelled every Lucid Origin file in the album and
@@ -5367,6 +5356,7 @@ export default {
           url,
           prompt,
           model: imageModel,
+          ...(modelNote ? { model_note: modelNote } : {}),
           width: imageInput.width,
           height: imageInput.height,
           negative_prompt: imageInput.negative_prompt ?? null,

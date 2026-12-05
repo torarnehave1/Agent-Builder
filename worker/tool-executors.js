@@ -27,6 +27,7 @@ import { runKgSubagent } from './kg-subagent.js'
 import { runChatbotSubagent } from './chatbot-subagent.js'
 import { runChatSubagent } from './chat-subagent.js'
 import { DEFAULT_MODEL, MODELS } from './models.js'
+import { buildImageInput, imageBytesFrom } from './image-models.js'
 import { runBotSubagent } from './bot-subagent.js'
 import { runAgentBuilderSubagent } from './agent-builder-subagent.js'
 import { runVideoSubagent } from './video-subagent.js'
@@ -14061,62 +14062,54 @@ async function executeGenerateImage(input, env) {
 
   const startTime = Date.now()
 
-  // Run Stable Diffusion XL Lightning — returns a ReadableStream of JPEG bytes.
+  // The model and what it takes come from image-models.js — the same table the /generate-image
+  // route uses. This executor had '@cf/bytedance/stable-diffusion-xl-lightning' written into it;
+  // Cloudflare retired that model on 2026-11-20 and every call failed with "5028: … was
+  // deprecated" until the architect tested the tool on 2026-12-05. It runs the default model
+  // (Lucid Origin) now, and a retired default is a one-line change in image-models.js.
   //
-  // width/height/seed are documented in this tool's input_schema and were being DROPPED here:
-  // the object only forwarded prompt and negative_prompt, so every request fell back to the
-  // model's 1024x1024 default. Asked for a 16:9 header the agent sent width:1024, height:576,
-  // was told the call succeeded, and got a square file — twice, before the user measured it
-  // (2026-09-04). A schema that advertises a parameter the executor discards is worse than one
-  // that never offered it: the caller has no way to see the request was ignored.
-  //
-  // Diffusion latents are 1/8 scale, so a side must be a multiple of 8; the schema's own
-  // 256-1024 range is the clamp.
-  const pixelSide = (v) => {
-    const n = Math.round(Number(v))
-    if (!Number.isFinite(n)) return undefined
-    return Math.min(1024, Math.max(256, Math.round(n / 8) * 8))
-  }
-  const width = pixelSide(input.width)
-  const height = pixelSide(input.height)
-  const seed = Number.isFinite(Number(input.seed)) ? Math.round(Number(input.seed)) : undefined
-
-  const aiInput = {
+  // width/height/seed are documented in this tool's input_schema and were once DROPPED here
+  // (2026-09-04: a 16:9 request came back square, twice). buildImageInput forwards them, rounds
+  // each side to a multiple of 8 and clamps it to the model's own range, and reports a
+  // negative_prompt the model has no field for instead of sending it to be ignored in silence.
+  const built = buildImageInput(null, {
     prompt: input.prompt,
-    ...(input.negative_prompt ? { negative_prompt: input.negative_prompt } : {}),
-    ...(width ? { width } : {}),
-    ...(height ? { height } : {}),
-    ...(seed !== undefined ? { seed } : {}),
-  }
+    width: input.width,
+    height: input.height,
+    negative_prompt: input.negative_prompt,
+    seed: input.seed,
+  })
+  if (built.error) throw new Error(built.error)
+  const { model: imageModel, input: aiInput, negativePromptIgnored } = built
+  const { width, height } = aiInput
 
-  // env.AI.run() returns a ReadableStream of JPEG bytes — use Response.arrayBuffer() to buffer it
-  // (matches the official CF example pattern: new Response(response, { headers: { "content-type": "image/jpg" } }))
   let imageResponse
   try {
-    imageResponse = await env.AI.run('@cf/bytedance/stable-diffusion-xl-lightning', aiInput)
+    imageResponse = await env.AI.run(imageModel, aiInput)
   } catch (aiErr) {
     console.error('[generate_image] env.AI.run() threw:', aiErr?.name, aiErr?.message)
-    throw new Error(`Workers AI error: ${aiErr?.message || String(aiErr)}`)
+    throw new Error(`Workers AI error (${imageModel}): ${aiErr?.message || String(aiErr)}`)
   }
 
   if (!imageResponse) throw new Error('Workers AI returned null/undefined')
 
-  const arrayBuffer = await new Response(imageResponse).arrayBuffer()
-  const buffer = new Uint8Array(arrayBuffer)
+  const buffer = await imageBytesFrom(imageResponse)
 
   // Validate JPEG magic bytes: 0xFF 0xD8
-  console.log(`[generate_image] buffer size=${buffer.length} firstBytes=[${buffer[0]},${buffer[1]},${buffer[2]}]`)
+  console.log(`[generate_image] model=${imageModel} buffer size=${buffer.length} firstBytes=[${buffer[0]},${buffer[1]},${buffer[2]}]`)
   if (buffer.length < 100 || buffer[0] !== 0xFF || buffer[1] !== 0xD8) {
     const preview = new TextDecoder().decode(buffer.slice(0, 200))
     console.error('[generate_image] Not a JPEG — got:', preview)
     throw new Error(`Workers AI returned non-image data: ${preview.slice(0, 100)}`)
   }
 
+  const modelSlug = imageModel.split('/').pop().replace(/[^a-z0-9.-]+/gi, '-')
+
   // Upload via FormData — photos-worker /upload expects multipart form with a 'file' field
-  const filename = `sdxl-${Date.now()}.jpg`
+  const basename = `${modelSlug}-${Date.now()}`
   const formData = new FormData()
-  formData.append('file', new File([buffer], filename, { type: 'image/jpeg' }))
-  formData.append('filename', `sdxl-${Date.now()}`)
+  formData.append('file', new File([buffer], `${basename}.jpg`, { type: 'image/jpeg' }))
+  formData.append('filename', basename)
   formData.append('album', 'agent-generated')
 
   // photos-worker /upload was anonymous until 2026-09-27, when commit 151aea6 closed the last
@@ -14154,19 +14147,21 @@ async function executeGenerateImage(input, env) {
       new Date(startTime).toISOString(),
       now,
       Date.now() - startTime,
-      '@cf/bytedance/stable-diffusion-xl-lightning'
+      imageModel
     ).run().catch(e => console.error('[stats] image gen insert failed:', e.message))
   }
 
   // Echo the dimensions actually SENT to the model. The bytes are not measured here, but a
   // caller that asked for 16:9 can at least see whether the request carried it.
-  const size = width && height ? ` (${width}x${height} requested)` : ''
+  const dropped = negativePromptIgnored ? ' negative_prompt was not used: this model has no such field.' : ''
   return {
     url,
-    prompt: input.prompt,
-    width: width || null,
-    height: height || null,
-    message: `Generated image${size}: ${url}`,
+    prompt: built.prompt,
+    model: imageModel,
+    width,
+    height,
+    negative_prompt_used: Boolean(aiInput.negative_prompt),
+    message: `Generated image with ${built.limits.label} (${width}x${height} requested): ${url}${dropped}`,
   }
 }
 

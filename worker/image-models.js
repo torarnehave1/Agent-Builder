@@ -1,13 +1,11 @@
 /**
  * Image-generation models — the one place that says what each model actually takes.
  *
- * The three models do NOT share a parameter set, and the differences are not cosmetic.
+ * The models do NOT share a parameter set, and the differences are not cosmetic.
  * Transcribed from the Cloudflare model pages and then CHECKED against the live API on
- * 2026-09-30 (one real generation per model):
+ * 2026-09-30 (one real generation per model). SDXL Lightning was a third model here until
+ * Cloudflare retired it (2026-11-20) — see RETIRED_IMAGE_MODELS.
  *
- *   @cf/bytedance/stable-diffusion-xl-lightning
- *       negative_prompt yes · guidance default 7.5, no documented range · num_steps 1-20
- *       · width/height 256-2048 · returns a ReadableStream of raw JPEG bytes
  *   @cf/leonardo/lucid-origin
  *       negative_prompt NO · guidance 0-10 (default 4.5) · num_steps 1-40
  *       · width/height up to 2500 (default 1120) · returns { image: '<base64 JPEG>' }
@@ -32,16 +30,6 @@
  */
 
 export const IMAGE_MODEL_LIMITS = {
-  '@cf/bytedance/stable-diffusion-xl-lightning': {
-    label: 'SDXL Lightning',
-    negativePrompt: true,
-    baseSize: 1024,
-    minSide: 256,
-    maxSide: 2048,
-    guidance: null,
-    steps: { min: 1, max: 20 },
-    qualitySteps: { draft: 4, high: 12, max: 20 },
-  },
   '@cf/leonardo/lucid-origin': {
     label: 'Lucid Origin',
     negativePrompt: false,
@@ -68,7 +56,44 @@ export const IMAGE_MODEL_LIMITS = {
   },
 }
 
-export const DEFAULT_IMAGE_MODEL = '@cf/bytedance/stable-diffusion-xl-lightning'
+export const DEFAULT_IMAGE_MODEL = '@cf/leonardo/lucid-origin'
+
+/**
+ * Models this worker used to run and Cloudflare has since removed, with when. A request that
+ * still names one (a stored setting, an old browser tab) is run on the default and TOLD so —
+ * not refused, and not sent to a model that answers "5028: … was deprecated".
+ *
+ * SDXL Lightning was the default and was hardcoded in the generate_image tool until 2026-12-05:
+ * Cloudflare retired it on 2026-11-20 and every generate_image call failed from then on, found
+ * only when the architect tested the tool. `wrangler ai models` no longer lists it.
+ */
+export const RETIRED_IMAGE_MODELS = {
+  '@cf/bytedance/stable-diffusion-xl-lightning': 'Cloudflare retired it on 2026-11-20',
+}
+
+/** The model to run for what was asked, and a sentence when that is not what was asked. */
+export function resolveImageModel(asked) {
+  if (asked && RETIRED_IMAGE_MODELS[asked]) {
+    const label = IMAGE_MODEL_LIMITS[DEFAULT_IMAGE_MODEL].label
+    return { model: DEFAULT_IMAGE_MODEL, note: `${asked.split('/').pop()} is no longer available (${RETIRED_IMAGE_MODELS[asked]}). Used ${label} instead.` }
+  }
+  return { model: asked || DEFAULT_IMAGE_MODEL, note: null }
+}
+
+/**
+ * The image bytes out of what env.AI.run returned. The models answer in two shapes (checked
+ * against the live API 2026-09-30): Lucid Origin gives { image: '<base64 JPEG>' }, Phoenix 1.0
+ * gives raw JPEG bytes as a stream.
+ */
+export async function imageBytesFrom(response) {
+  if (response && typeof response === 'object' && typeof response.image === 'string') {
+    const bin = atob(response.image)
+    const out = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+    return out
+  }
+  return new Uint8Array(await new Response(response).arrayBuffer())
+}
 
 /**
  * Quality as a NAMED level, because the step ceiling is different for every model — 20 for SDXL
@@ -111,7 +136,7 @@ export function parseAspectRatio(rawPrompt, baseSize) {
  * is what was sent.
  */
 export function buildImageInput(model, body = {}) {
-  const resolved = model || DEFAULT_IMAGE_MODEL
+  const { model: resolved, note: modelNote } = resolveImageModel(model)
   const limits = IMAGE_MODEL_LIMITS[resolved]
   if (!limits) {
     return { error: `Unsupported image model "${resolved}"`, supported: Object.keys(IMAGE_MODEL_LIMITS) }
@@ -172,5 +197,5 @@ export function buildImageInput(model, body = {}) {
     input.seed = Math.max(0, Math.round(seed))
   }
 
-  return { model: resolved, limits, prompt: cleanPrompt, input, negativePromptIgnored }
+  return { model: resolved, modelNote, limits, prompt: cleanPrompt, input, negativePromptIgnored }
 }

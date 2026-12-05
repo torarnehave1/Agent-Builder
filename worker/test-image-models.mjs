@@ -11,7 +11,7 @@
 // same way width/height were advertised in the generate_image schema and dropped by the executor.
 //
 //     node test-image-models.mjs
-import { buildImageInput, IMAGE_MODEL_LIMITS, IMAGE_QUALITY_LEVELS, parseAspectRatio } from './image-models.js'
+import { buildImageInput, IMAGE_MODEL_LIMITS, IMAGE_QUALITY_LEVELS, parseAspectRatio, DEFAULT_IMAGE_MODEL, RETIRED_IMAGE_MODELS, resolveImageModel, imageBytesFrom } from './image-models.js'
 
 const SDXL = '@cf/bytedance/stable-diffusion-xl-lightning'
 const LUCID = '@cf/leonardo/lucid-origin'
@@ -34,7 +34,7 @@ const check = (name, cond, detail) => {
 // 2. negative_prompt reaches the models that have the field, and no further.
 {
   const body = { prompt: 'a red cube', negative_prompt: 'text, watermark' }
-  for (const [model, name] of [[PHOENIX, 'Phoenix 1.0'], [SDXL, 'SDXL Lightning']]) {
+  for (const [model, name] of [[PHOENIX, 'Phoenix 1.0']]) {
     const r = buildImageInput(model, body)
     check(`${name} receives negative_prompt`, r.input.negative_prompt === 'text, watermark', JSON.stringify(r.input))
     check(`  ${name} is not flagged as ignoring it`, r.negativePromptIgnored === false, String(r.negativePromptIgnored))
@@ -63,9 +63,6 @@ for (const empty of ['', '   ', undefined, null]) {
   const high = buildImageInput(PHOENIX, { prompt: 'x', guidance: 99 })
   check('guidance 99 is clamped to Phoenix\'s maximum of 10', high.input.guidance === 10, JSON.stringify(high.input))
 
-  const loose = buildImageInput(SDXL, { prompt: 'x', guidance: 12.5 })
-  check('SDXL guidance passes through unclamped (no documented range)', loose.input.guidance === 12.5, JSON.stringify(loose.input))
-
   const unset = buildImageInput(PHOENIX, { prompt: 'x' })
   check('no guidance sent means no guidance field', !('guidance' in unset.input), JSON.stringify(unset.input))
 
@@ -76,7 +73,7 @@ for (const empty of ['', '   ', undefined, null]) {
 // 5. num_steps caps differ: 50 Phoenix, 40 Lucid, 20 SDXL. A request for 50 must not be
 // forwarded verbatim to SDXL, which documents a maximum of 20.
 {
-  const expected = [[PHOENIX, 50], [LUCID, 40], [SDXL, 20]]
+  const expected = [[PHOENIX, 50], [LUCID, 40]]
   for (const [model, cap] of expected) {
     const r = buildImageInput(model, { prompt: 'x', num_steps: 500 })
     check(`num_steps 500 clamps to ${cap} for ${IMAGE_MODEL_LIMITS[model].label}`, r.input.num_steps === cap, JSON.stringify(r.input))
@@ -236,6 +233,44 @@ for (const empty of ['', '   ', undefined, null]) {
     check(`  ${label}: an --ar derived size is a multiple of 8`,
       bare.input.width % 8 === 0 && bare.input.height % 8 === 0, `${bare.input.width}x${bare.input.height}`)
   }
+}
+
+// 13. A retired model. Cloudflare removed SDXL Lightning on 2026-11-20; it was this worker's
+// default and was written into the generate_image tool, so every call failed ("5028: ... was
+// deprecated") until 2026-12-05. A request that still names it runs on the default and says so;
+// the default itself must be a model that is offered; and nothing retired may be offered.
+{
+  check('the default image model is one that is offered', Boolean(IMAGE_MODEL_LIMITS[DEFAULT_IMAGE_MODEL]), DEFAULT_IMAGE_MODEL)
+  check('no retired model is still offered', Object.keys(RETIRED_IMAGE_MODELS).every((m) => !IMAGE_MODEL_LIMITS[m]), Object.keys(RETIRED_IMAGE_MODELS).join())
+  check('SDXL Lightning is listed as retired', Boolean(RETIRED_IMAGE_MODELS[SDXL]))
+  const r = buildImageInput(SDXL, { prompt: 'a red cube', negative_prompt: 'text' })
+  check('a request naming the retired model runs on the default', !r.error && r.model === DEFAULT_IMAGE_MODEL, JSON.stringify(r))
+  check('  and the caller is told which model was used instead', /no longer available/.test(r.modelNote || '') && /Lucid Origin/.test(r.modelNote || ''), String(r.modelNote))
+  check('  and the input follows the model that runs, not the one asked for', !('negative_prompt' in r.input) && r.negativePromptIgnored === true, JSON.stringify(r.input))
+  const none = buildImageInput(null, { prompt: 'x' })
+  check('no model asked: the default, with no note', none.model === DEFAULT_IMAGE_MODEL && none.modelNote === null, JSON.stringify(none))
+  check('a model that is offered is kept, with no note', resolveImageModel(PHOENIX).model === PHOENIX && resolveImageModel(PHOENIX).note === null)
+  check('an unknown model is still refused, not swapped', Boolean(buildImageInput('@cf/nobody/nothing', { prompt: 'x' }).error))
+}
+
+// 14. Both response shapes become the same bytes: { image: base64 } (Lucid Origin) and a raw
+// byte stream (Phoenix 1.0). The generate_image tool only read a stream before.
+{
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])
+  const a = await imageBytesFrom({ image: btoa(String.fromCharCode(...jpeg)) })
+  check('base64 envelope decodes to the bytes', a.length === 7 && a[0] === 0xff && a[1] === 0xd8 && a[6] === 3, String(a))
+  const b = await imageBytesFrom(new Response(jpeg).body)
+  check('a byte stream decodes to the bytes', b.length === 7 && b[0] === 0xff && b[1] === 0xd8 && b[6] === 3, String(b))
+}
+
+// 15. The generate_image tool takes its model from this table: no model id in the executor.
+{
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('./tool-executors.js', import.meta.url), 'utf8')
+  const fn = src.slice(src.indexOf('async function executeGenerateImage('), src.indexOf('async function executeUploadAgentAvatar('))
+  const code = fn.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
+  check('executeGenerateImage builds its request with buildImageInput', code.includes('buildImageInput('), '')
+  check('  and names no model id of its own', !code.includes('@cf/'), '')
 }
 
 console.log(failures === 0 ? '\nAll image-model checks passed.' : `\n${failures} check(s) failed.`)

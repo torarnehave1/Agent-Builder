@@ -581,8 +581,8 @@ const IMAGE_RENDER_TRAITS = ['Long Exposure', '35mm Lens', '85mm Portrait', 'Sha
 // NOT from memory. These models do not share a parameter set, and a control that advertises a
 // parameter the model rejects (or silently ignores) is worse than no control at all:
 //
-//   @cf/bytedance/stable-diffusion-xl-lightning  negative_prompt yes · guidance default 7.5 (no
-//        documented range) · num_steps 1-20 (default 20) · width/height 256-2048
+//   (SDXL Lightning was listed here until Cloudflare retired it on 2026-11-20; a stored choice
+//    of it is run on Lucid Origin by the worker, which says so in its reply.)
 //   @cf/leonardo/lucid-origin                    negative_prompt NO · guidance 0-10 (default 4.5)
 //        · num_steps 1-40 · width/height up to 2500 (default 1120)
 //   @cf/leonardo/phoenix-1.0                     negative_prompt yes · guidance 2-10 (default 2)
@@ -615,13 +615,6 @@ const IMAGE_QUALITY_PRESETS = [
 type ImageQualityId = (typeof IMAGE_QUALITY_PRESETS)[number]['id'];
 
 const IMAGE_MODEL_CAPABILITIES: Record<string, ImageModelCapabilities> = {
-  '@cf/bytedance/stable-diffusion-xl-lightning': {
-    label: 'SDXL Lightning',
-    negativePrompt: true,
-    guidance: null,
-    steps: { min: 1, max: 20, default: 20 },
-    qualitySteps: { draft: 4, high: 12, max: 20 },
-  },
   '@cf/leonardo/lucid-origin': {
     label: 'Lucid Origin',
     negativePrompt: false,

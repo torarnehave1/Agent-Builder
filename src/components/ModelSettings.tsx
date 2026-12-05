@@ -181,15 +181,6 @@ const MODELS = [
     badgeColor: 'bg-violet-500/20 text-violet-300',
   },
   {
-    id: '@cf/bytedance/stable-diffusion-xl-lightning',
-    name: 'SDXL Lightning',
-    description: 'Stable Diffusion XL Lightning. Every message becomes an image prompt.',
-    inputCost: 0,
-    outputCost: 0,
-    badge: 'Image Gen',
-    badgeColor: 'bg-pink-500/20 text-pink-300',
-  },
-  {
     id: '@cf/leonardo/lucid-origin',
     name: 'Lucid Origin',
     description: 'Leonardo.AI. Prompt-responsive, renders text, wide style range. No negative prompt. $0.007/tile.',
