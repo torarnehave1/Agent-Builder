@@ -3534,6 +3534,10 @@ export default {
         const body = await request.json().catch(() => ({}))
         const str = (k) => (typeof body[k] === 'string' && body[k].trim() ? body[k].trim() : undefined)
         const input = { userId: callerAuth.userId }
+        // portfolioOnly (2026-12-05): the MCP caller holds no contacts:read, so neither tool may
+        // read ContactHub — list_recordings lists the audio portfolio alone and
+        // transcribe_contact_recording takes a portfolio recording with no contact and no note.
+        if (body.portfolioOnly === true && contactsReadRoute !== 'get_contact_logs') input.portfolioOnly = true
         if (contactsReadRoute === 'get_contact_logs') {
           input.contactId = str('contactId')
           input.limit = Math.min(Math.max(Number(body.limit) || 50, 1), 200)

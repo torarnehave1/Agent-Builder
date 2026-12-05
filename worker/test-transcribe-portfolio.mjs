@@ -134,6 +134,43 @@ function world({ hasContactHub = true, audioBytes = 2000, contentLength } = {}) 
   check('85 MB m4a: taken to the Range path, not refused for size', /did not answer a Range request/.test(msg) && seen.whisper === 0, msg)
 }
 
+// 6. portfolioOnly (2026-12-05): the MCP caller holds no contacts:read. ContactHub is never read,
+//    no note is written, a contactlog: id is refused, and list_recordings lists the portfolio alone.
+{
+  const watch = (env) => { const calls = []; const f = env.DRIZZLE_WORKER.fetch; env.DRIZZLE_WORKER.fetch = (u, i) => { calls.push(new URL(u).pathname); return f(u, i) }; return calls }
+  {
+    const { env, seen } = world()
+    const calls = watch(env)
+    const r = await executeTool('transcribe_contact_recording', { userId: USER_ID, recordingId: 'rec_group', portfolioOnly: true }, env)
+    check('portfolioOnly: group recording transcribed', r.success === true && r.source === 'audio-portfolio' && seen.whisper === 1, JSON.stringify(r).slice(0, 200))
+    check('portfolioOnly: ContactHub never read', calls.length === 0, calls.join(','))
+  }
+  {
+    // The same file sits on an interaction: transcribed as a portfolio recording, no contact, no note.
+    const { env, seen } = world()
+    const calls = watch(env)
+    const r = await executeTool('transcribe_contact_recording', { userId: USER_ID, recordingId: 'rec_contact', portfolioOnly: true }, env)
+    check('portfolioOnly: file on an interaction — no contact, no note', r.source === 'audio-portfolio' && r.contactName === null && seen.noteUpdates.length === 0 && calls.length === 0, JSON.stringify({ s: r.source, c: r.contactName, calls }))
+  }
+  {
+    const { env, seen } = world()
+    const calls = watch(env)
+    let msg = ''
+    try { await executeTool('transcribe_contact_recording', { userId: USER_ID, recordingId: 'contactlog:log1', portfolioOnly: true }, env) } catch (e) { msg = e.message }
+    check('portfolioOnly: contactlog: id refused before anything', /requires the contacts:read scope/.test(msg) && calls.length === 0 && seen.downloads.length === 0 && seen.whisper === 0, msg)
+  }
+  {
+    const { env } = world()
+    const calls = watch(env)
+    const r = await executeTool('list_recordings', { userId: USER_ID, portfolioOnly: true }, env)
+    const ids = (r.recordings || []).map((x) => x.recordingId)
+    check('portfolioOnly list: portfolio only, ContactHub never read', calls.length === 0 && ids.includes('rec_group') && !ids.some((i) => i.startsWith('contactlog:')) && !r.recordings.some((x) => x.contactName), JSON.stringify({ ids, calls }))
+    check('portfolioOnly list: says what was left out', /ContactHub recordings are not listed/.test(r.message), r.message.slice(-200))
+    const full = await executeTool('list_recordings', { userId: USER_ID }, world().env)
+    check('without portfolioOnly: contact name still joined', full.recordings.some((x) => x.contactName === 'Bob Example'), JSON.stringify(full.recordings.map((x) => x.contactName)))
+  }
+}
+
 fs.unlinkSync(path.join(tmp, 'node_modules'))
 fs.rmSync(tmp, { recursive: true, force: true })
 if (failures) { console.error(`\n${failures} failure(s)`); process.exit(1) }

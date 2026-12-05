@@ -10596,7 +10596,8 @@ async function executeListRecordings(input, env) {
   // invisible to list_recordings because KV registration had silently failed.)
   try {
     const rawUserId = input.userId
-    if (rawUserId && !String(rawUserId).includes('@')) {
+    // portfolioOnly: the caller may not read ContactHub (no contacts:read) — the portfolio alone.
+    if (rawUserId && !String(rawUserId).includes('@') && !input.portfolioOnly) {
       const { logsTableId } = await resolveContactTableIds(rawUserId, env)
         .catch(() => ({ logsTableId: null }))
       if (logsTableId) {
@@ -10742,9 +10743,13 @@ async function executeListRecordings(input, env) {
       + 'Show this list to the user so they can pick one. To transcribe, call transcribe_audio '
       + 'with the audioUrl copied EXACTLY as printed above — one call per recording.'
       + subsetNote
+  // portfolioOnly: say what was left out, so "no recording" is never read as "none anywhere".
+  const scopeNote = input.portfolioOnly
+    ? '\n\nOnly the audio portfolio was searched: this connection has no contacts:read, so ContactHub recordings are not listed.'
+    : ''
 
   return {
-    message,
+    message: message + scopeNote,
     total: recordings.length,
     recordings,
   }
@@ -12798,9 +12803,18 @@ async function executeTranscribeContactRecording(input, env) {
   if (!raw) throw new Error('recordingId is required (from list_recordings or get_contact_logs)')
   if (!userId || String(userId).includes('@')) throw new Error('Contact-log transcription requires the internal user id')
 
+  // portfolioOnly (2026-12-05): the caller holds no contacts:read. A ContactHub id is refused; a
+  // portfolio recording is transcribed without looking for its interaction, so no contact is
+  // read and no note is written — even when the same file also sits on an interaction.
+  const portfolioOnlyCaller = input.portfolioOnly === true
+  if (portfolioOnlyCaller && raw.startsWith('contactlog:')) {
+    throw new Error(`${raw} is a ContactHub recording; transcribing it requires the contacts:read scope. Nothing was transcribed.`)
+  }
   // Someone who has never opened ContactHub has no contact_logs table — and can still have
   // recordings in the audio portfolio, so a missing table only rules out the interaction path.
-  const { logsTableId } = await resolveContactTableIds(userId, env).catch(() => ({ logsTableId: null }))
+  const { logsTableId } = portfolioOnlyCaller
+    ? { logsTableId: null }
+    : await resolveContactTableIds(userId, env).catch(() => ({ logsTableId: null }))
   let row = null
   // A recording that is in the audio portfolio but on NO interaction (an upload, a group
   // conversation, a Zoom file): transcribed just the same, minus the ContactHub note.
