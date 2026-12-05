@@ -4745,7 +4745,7 @@ const PROFF_TOOLS = [
   },
   {
     name: 'generate_image',
-    description: 'Generate an image from a text prompt using Stable Diffusion XL Lightning (Workers AI). Returns an imgix URL. Use when the user asks to "generate", "create", "draw", or "make" an image. After generation, always display the image URL as a markdown image in your response: ![description](url)',
+    description: 'Generate an image from a text prompt using Leonardo Lucid Origin (Workers AI). Returns an imgix URL. Use when the user asks to "generate", "create", "draw", or "make" an image. After generation, always display the image URL as a markdown image in your response: ![description](url)',
     input_schema: {
       type: 'object',
       properties: {
@@ -4755,15 +4755,15 @@ const PROFF_TOOLS = [
         },
         negative_prompt: {
           type: 'string',
-          description: 'Elements to avoid in the image (e.g., "blurry, low quality, text")'
+          description: 'Not supported by Lucid Origin, the model this tool uses: it is dropped and the reply says so. Describe what you DO want in the prompt instead.'
         },
         width: {
           type: 'integer',
-          description: 'Width in pixels (256–1024, default 1024)'
+          description: 'Width in pixels (256–2496, rounded to a multiple of 8, default 1120)'
         },
         height: {
           type: 'integer',
-          description: 'Height in pixels (256–1024, default 1024)'
+          description: 'Height in pixels (256–2496, rounded to a multiple of 8, default 1120)'
         },
         seed: {
           type: 'integer',

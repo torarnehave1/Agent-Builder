@@ -180,15 +180,8 @@ const MODELS = [
     badge: 'Moonshot',
     badgeColor: 'bg-violet-500/20 text-violet-300',
   },
-  {
-    id: '@cf/bytedance/stable-diffusion-xl-lightning',
-    name: 'SDXL Lightning',
-    description: 'Stable Diffusion XL Lightning. Every message becomes an image prompt.',
-    inputCost: 0,
-    outputCost: 0,
-    badge: 'Image Gen',
-    badgeColor: 'bg-pink-500/20 text-pink-300',
-  },
+  // SDXL Lightning was removed from this list on 2026-12-05: Cloudflare deprecated it on
+  // 2026-11-20 and every request to it fails (error 5028).
   {
     id: '@cf/leonardo/lucid-origin',
     name: 'Lucid Origin',
