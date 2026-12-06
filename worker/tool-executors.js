@@ -43,7 +43,7 @@ import { listVemotionLibrary, getVemotionLibraryItem, vemotionCurveAppendix } fr
 import { getVemotionMediaInfo, listVemotionVideos, importVemotionVideo } from './vemotion-media.js'
 import { setDrawingPace } from './vemotion-timing.js'
 import { signWorldGraphToken, publicJwkOf } from './world-graph-token.js'
-import { transcribeAudioBytes, transcribeMp4FromUrl } from './server-transcribe.js'
+import { transcribeAudioBytes, transcribeMp4FromUrl, isEngine } from './server-transcribe.js'
 
 // ── Graph operations ──────────────────────────────────────────────
 
@@ -18461,6 +18461,8 @@ async function executeMcpCall(input, env) {
   // it as a credentials problem and fabricate a founder_email. Fold any known stray top-level
   // fields in before they're lost, rather than requiring the model to get the shape right.
   const effectiveArguments = (input.arguments && typeof input.arguments === 'object') ? { ...input.arguments } : {}
+  // The speech model picked in the app wins over the assistant's own argument (2026-12-06).
+  if (String(input.tool_name || '').trim() === 'transcribe_contact_recording' && isEngine(input.transcribeEngine)) effectiveArguments.engine = input.transcribeEngine
   if (typeof input.code === 'string' && typeof effectiveArguments.code !== 'string') {
     effectiveArguments.code = input.code
   }

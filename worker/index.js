@@ -30,6 +30,7 @@ import { buildCorsHeaders, applyCorsHeaders, resolveAuthorizedCaller, resolveAut
 import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, listConnections, describeServerTools, startConnect, finishConnect, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
 import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js'
 import { handleConverse, handleConverseTurns, handleConverseUsage } from './converse.js'
+import { isEngine, transcribePieceCloudflare } from './server-transcribe.js'
 import { handleWorldCustomer } from './world-customer.js'
 import { handleWorldContacts, worldOriginCors } from './world-contacts.js'
 import { handleWorldReports } from './world-reports.js'
@@ -739,6 +740,28 @@ export default {
         }
         await setGithubReadOnly(env, auth.userId, !!body.readOnly)
         return new Response(JSON.stringify({ success: true, readOnly: !!body.readOnly }), { headers: corsHeaders })
+      }
+
+      // ── One audio piece through Cloudflare Whisper (2026-12-06) ──
+      // The apps cut an audio file into 2-minute WAV pieces in the browser and send each to
+      // openai-worker /audio. This is the same door for the Cloudflare speech model, so the model
+      // picked under Transkripsjon also works for a file dropped in the chat. Signed-in callers
+      // only (the platform pays for Workers AI); a piece is at most 12 MB.
+      if (pathname === '/transcribe/piece' && request.method === 'POST') {
+        const tok = (request.headers.get('X-API-Token') || '').trim()
+        const auth = tok ? await resolveAuthorizedCallerWithCredentials({ authToken: tok }, env) : await resolveAuthorizedCaller(request, env)
+        if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized — send X-API-Token.' }), { status: 401, headers: corsHeaders })
+        const form = await request.formData().catch(() => null)
+        const file = form?.get('file')
+        if (!file || typeof file === 'string') return new Response(JSON.stringify({ error: 'file is required (multipart form).' }), { status: 400, headers: corsHeaders })
+        if (file.size > 12 * 1024 * 1024) return new Response(JSON.stringify({ error: `The piece is ${(file.size / 1048576).toFixed(1)} MB; at most 12 MB.` }), { status: 413, headers: corsHeaders })
+        try {
+          const lang = String(form.get('language') || '').trim()
+          const r = await transcribePieceCloudflare(env, file, lang || undefined)
+          return new Response(JSON.stringify({ text: r.text, segments: r.segments, duration: r.seconds, model: r.model, ms: r.ms }), { headers: corsHeaders })
+        } catch (e) {
+          return new Response(JSON.stringify({ error: e.message }), { status: 502, headers: corsHeaders })
+        }
       }
 
       // ── Connectors (2026-12-03): the person's own remote MCP services (Dropbox …), read only. ──
@@ -2593,7 +2616,7 @@ export default {
       // POST /chat - Streaming conversational agent chat (SSE)
       if (pathname === '/chat' && request.method === 'POST') {
         const body = await request.json()
-        const { userId, messages: userMessages, graphId, model, maxTurns, agentId, activeHtmlNodeId, authToken, mode, workContext: requestedWorkContext, knowledgeScope, exactModel } = body
+        const { userId, messages: userMessages, graphId, model, maxTurns, agentId, activeHtmlNodeId, authToken, mode, workContext: requestedWorkContext, knowledgeScope, exactModel, transcribeEngine } = body
         let workContext = requestedWorkContext
         const planMode = mode === 'plan'
         // If authToken provided in body, use it; otherwise fall back to request headers (cookies/auth header)
@@ -2837,6 +2860,8 @@ export default {
             toolFilter,
             avatarUrl: agentAvatarUrl,
             graphId: graphId || null,
+            // The speech model picked in the app's model settings; applied to transcribe_contact_recording.
+            transcribeEngine: isEngine(transcribeEngine) ? transcribeEngine : null,
             activeHtmlNodeId: activeHtmlNodeId || null,
             agentId: agentId || null,
             authContext,
@@ -3551,8 +3576,8 @@ export default {
           input.language = str('language')
           // vegr.ai's MCP tool (2026-12-02): pay only with the caller's own OpenAI key, never the platform's.
           if (body.requireUserKey === true) input.requireUserKey = true
-          // The engine to compare (2026-12-06): 'cloudflare' = Whisper on Workers AI; anything else is OpenAI.
-          if (body.engine === 'cloudflare') input.engine = 'cloudflare'
+          // The speech model (2026-12-06): openai (whisper-1) | gpt-transcribe | cloudflare. Anything else is the default.
+          if (isEngine(body.engine)) input.engine = body.engine
           if (!input.recordingId) return new Response(JSON.stringify({ success: false, error: 'recordingId is required' }), { status: 400, headers: corsHeaders })
         }
         try {

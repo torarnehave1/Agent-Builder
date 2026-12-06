@@ -16,6 +16,7 @@
 //
 // The model acts as the signed-in person: their login token is the MCP server's bearer token.
 // NOTE: that token is passed to Anthropic, which makes the MCP connection on our behalf.
+import { isEngine } from './server-transcribe.js'
 import Anthropic from '@anthropic-ai/sdk'
 import { resolveAuthorizedCaller, resolveAuthorizedCallerWithCredentials } from './auth.js'
 import { isOpenAICompatibleModel } from './chat-providers.js'
@@ -471,7 +472,12 @@ async function runDirectCalls(env, token, blocks, send, userId, messages = [], e
         send('tool_result', { callId: b.id, tool: name, success: false, summary: why.split('\n')[0].slice(0, 240), result: why })
         continue
       }
-      const r = await mcp(env, token, 'tools/call', { name, arguments: input })
+      // The speech model the person picked in the app (Transkripsjon) wins over the assistant's own
+      // argument: a pick in a list must not depend on the assistant repeating it (architect 2026-12-06).
+      const args = name === 'transcribe_contact_recording' && isEngine(turn.transcribeEngine) && 'engine' in props
+        ? { ...input, engine: turn.transcribeEngine }
+        : input
+      const r = await mcp(env, token, 'tools/call', { name, arguments: args })
       const text = resultText(r?.content) || (r?.structuredContent ? JSON.stringify(r.structuredContent) : '(the tool returned no text)')
       results.push({ type: 'tool_result', tool_use_id: b.id, content: text, ...(r?.isError ? { is_error: true } : {}) })
       const first = text.split('\n')[0]
@@ -494,6 +500,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
   const json = (body, status) => new Response(JSON.stringify(body), { status, headers: corsHeaders })
   const body = await request.json().catch(() => ({}))
   const { sessionId, message, model: askedModel, authToken, seeded } = body
+  const transcribeEngine = isEngine(body.transcribeEngine) ? body.transcribeEngine : null
   const auth = authToken
     ? await resolveAuthorizedCallerWithCredentials({ authToken }, env)
     : await resolveAuthorizedCaller(request, env)
@@ -642,7 +649,9 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
                 // A cache breakpoint of its own: the system prompt and tools stay cached when a summary replaces the conversation.
                 { type: 'text', text: `Today is ${today} (UTC). The signed-in person is ${auth.email || auth.userId}.`, cache_control: { type: 'ephemeral' } },
               ],
-              mcp_servers: [{ type: 'url', url: MCP_URL, name: MCP_NAME, authorization_token: token }, ...connectorServers(conn)],
+              // The transcription model picked in the app rides on the address: the MCP server reads it
+              // there and uses it for transcribe_contact_recording, whatever the assistant sends.
+              mcp_servers: [{ type: 'url', url: transcribeEngine ? `${MCP_URL}?transcribeEngine=${encodeURIComponent(transcribeEngine)}` : MCP_URL, name: MCP_NAME, authorization_token: token }, ...connectorServers(conn)],
               tools: [
                 { type: 'tool_search_tool_regex_20251119', name: 'tool_search_tool_regex' },
                 { type: 'mcp_toolset', mcp_server_name: MCP_NAME, default_config: { defer_loading: true }, configs: { get_graph: { enabled: false }, fetch: { enabled: false } } },
@@ -725,7 +734,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
         await saveTurn(env, key, sessionId, auth.userId, turn)
         const direct = final.content.filter((b) => b.type === 'tool_use')
         if (stopReason === 'tool_use' && direct.length) {
-          const results = { role: 'user', content: await runDirectCalls(env, token, direct, send, auth.userId, messages, auth.email || null, { sessionId, turnId, userText: textOf(userContent) }) }
+          const results = { role: 'user', content: await runDirectCalls(env, token, direct, send, auth.userId, messages, auth.email || null, { sessionId, turnId, userText: textOf(userContent), transcribeEngine }) }
           messages.push(results)
           await saveTurn(env, key, sessionId, auth.userId, results)
           said = said || final.content.some((b) => b.type === 'text' && b.text.trim())

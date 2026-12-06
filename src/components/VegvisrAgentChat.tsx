@@ -1,3 +1,4 @@
+import { getStoredTranscribeEngine, openAiModelFor, transcribePieceCloudflare } from '../lib/transcribeEngine';
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -1879,9 +1880,14 @@ export default function VegvisrAgentChat({ userId, model = '@cf/meta/llama-4-sco
   }
 
   async function callWhisper(blob: Blob, fileName: string) {
+    // The transcription model picked in Model settings (2026-12-06).
+    const engine = getStoredTranscribeEngine();
+    if (engine === 'cloudflare') {
+      return (await transcribePieceCloudflare(blob, fileName, !audioAutoDetect && audioLanguage ? audioLanguage : '', readVegvisrAuthToken() || '')).text;
+    }
     const formData = new FormData();
     formData.append('file', blob, fileName);
-    formData.append('model', 'whisper-1');
+    formData.append('model', openAiModelFor(engine));
     formData.append('userId', userId);
     if (!audioAutoDetect && audioLanguage) formData.append('language', audioLanguage);
     // The login token lets openai-worker use the person's own OpenAI key (a bare userId is no

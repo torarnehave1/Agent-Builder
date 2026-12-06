@@ -2,7 +2,7 @@
 // Optional real-file check: REAL_WEBM=/path/to/recording.webm node test-server-transcribe.mjs
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { engineOf, segmentParagraphs, splitWebm, transcribeAudioBytes, isWebm, formatClock, WHISPER_MAX_BYTES } from './server-transcribe.js'
+import { engineOf, isEngine, ENGINES, transcribePieceCloudflare, segmentParagraphs, splitWebm, transcribeAudioBytes, isWebm, formatClock, WHISPER_MAX_BYTES } from './server-transcribe.js'
 
 // --- tiny EBML writer ---------------------------------------------------------------------------
 const idBytes = (id) => { const out = []; let v = id; while (v > 0) { out.unshift(v & 0xff); v = Math.floor(v / 256) } return out }
@@ -51,7 +51,7 @@ function fakeEnv(failOn = -1) {
       async fetch(url, req) {
         const f = req.body.get('file')
         const name = f.name
-        calls.push({ url, name, size: f.size, lang: req.body.get('language') })
+        calls.push({ url, name, size: f.size, lang: req.body.get('language'), model: req.body.get('model') })
         const n = Number(name.match(/part_(\d+)/)[1])
         if (n - 1 === failOn) return new Response(JSON.stringify({ error: 'boom' }), { status: 500 })
         await new Promise(r => setTimeout(r, (5 - n) * 5)) // finish out of order
@@ -106,6 +106,26 @@ if (real && fs.existsSync(real)) {
   assert.equal(r.model, 'whisper-1')
   assert.equal(typeof r.ms, 'number')
   assert.equal(engineOf('whisper'), 'openai', 'an unknown engine is the default, never an error half-way')
+}
+
+// engine 'gpt-transcribe': the same openai-worker door, the successor's model name in the form.
+{
+  const env = fakeEnv()
+  const r = await transcribeAudioBytes(env, file, { fileName: 'a.webm', engine: 'gpt-transcribe' })
+  assert.deepEqual([r.engine, r.model, env.calls[0].model, env.calls[0].url], ['gpt-transcribe', 'gpt-transcribe', 'gpt-transcribe', 'https://openai-worker/audio'])
+  const d = fakeEnv()
+  await transcribeAudioBytes(d, file, { fileName: 'a.webm' })
+  assert.equal(d.calls[0].model, 'whisper-1')
+  assert.deepEqual(Object.keys(ENGINES), ['openai', 'gpt-transcribe', 'cloudflare'], 'the three the apps list')
+  assert.ok(isEngine('cloudflare') && !isEngine('deepgram') && !isEngine('toString') && !isEngine(undefined))
+}
+
+// One browser-cut piece through Cloudflare (the apps' audio-file path).
+{
+  const env = { AI: { async run(model, input) { return { text: ' hei ', segments: [{ start: 0, end: 2, text: ' hei ' }], transcription_info: { duration: 2 }, _in: [model, typeof input.audio, input.language] } } } }
+  const r = await transcribePieceCloudflare(env, new Blob([new Uint8Array([1, 2, 3])]), 'no')
+  assert.deepEqual([r.text, r.segments.length, r.seconds, r.model], ['hei', 1, 2, '@cf/openai/whisper-large-v3-turbo'])
+  await assert.rejects(() => transcribePieceCloudflare({}, new Blob([new Uint8Array([1])]), 'no'), /Workers AI is not available/)
 }
 
 // engine 'cloudflare': Workers AI is called, not openai-worker; the text gets a stamp about every

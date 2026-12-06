@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { TRANSCRIBE_ENGINES, getStoredTranscribeEngine, storeTranscribeEngine, type TranscribeEngine } from '../lib/transcribeEngine';
 /* eslint-disable react-refresh/only-export-components */
 const MODELS = [
   {
@@ -263,6 +265,8 @@ interface Props {
 
 export default function ModelSettings({ model, onChange, resolvedTheme = 'dark' }: Props) {
   const isLight = resolvedTheme === 'light';
+  const [engine, setEngine] = useState<TranscribeEngine>(getStoredTranscribeEngine);
+  const pickEngine = (id: TranscribeEngine) => { storeTranscribeEngine(id); setEngine(id); };
   const handleChange = (id: string) => {
     try {
       localStorage.setItem(STORAGE_KEY, id);
@@ -316,6 +320,37 @@ export default function ModelSettings({ model, onChange, resolvedTheme = 'dark' 
           Pricing shown as input / output per million tokens.
           Auto shows the range: Haiku 5.5 input up to Sonnet 5.5 output.
         </p>
+
+        <h2 className={`text-base font-semibold mt-8 mb-1 ${isLight ? 'text-slate-900' : 'text-white'}`}>Transcription</h2>
+        <p className={`text-xs mb-5 ${isLight ? 'text-slate-500' : 'text-white/50'}`}>
+          The model that turns audio into text: an audio file transcribed here, and a recording the agent transcribes. The pick is sent with each message and replaces whatever model the agent names itself.
+        </p>
+        <div className="flex flex-col gap-3">
+          {TRANSCRIBE_ENGINES.map((e) => {
+            const selected = engine === e.id;
+            return (
+              <button
+                key={e.id || 'standard'}
+                type="button"
+                onClick={() => pickEngine(e.id)}
+                className={`w-full text-left rounded-xl border px-4 py-4 transition-colors ${
+                  selected
+                    ? isLight ? 'border-sky-500/60 bg-sky-50' : 'border-sky-500/60 bg-sky-500/10'
+                    : isLight ? 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50' : 'border-white/10 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]'
+                }`}
+              >
+                <div className="flex items-center gap-2 mb-1">
+                  <span className={`h-3 w-3 rounded-full border-2 flex-shrink-0 ${
+                    selected ? 'border-sky-400 bg-sky-400' : isLight ? 'border-slate-300' : 'border-white/30'
+                  }`} />
+                  <span className={`text-sm font-semibold ${isLight ? 'text-slate-900' : 'text-white'}`}>{e.name}</span>
+                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${isLight ? 'bg-slate-100 text-slate-600' : 'bg-white/10 text-white/70'}`}>{e.badge}</span>
+                </div>
+                <p className={`text-xs ml-5 ${isLight ? 'text-slate-500' : 'text-white/50'}`}>{e.description}</p>
+              </button>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

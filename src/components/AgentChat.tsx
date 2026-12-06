@@ -1,3 +1,4 @@
+import { getStoredTranscribeEngine, openAiModelFor, transcribePieceCloudflare } from '../lib/transcribeEngine';
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { findToolCallIndex } from '../lib/toolCallPairing';
 import { logToAutomation, type AutomationDraft, type GraphTarget, type LoggedCall } from '../lib/logToAutomation';
@@ -1538,11 +1539,14 @@ export default function AgentChat({ userId, userEmail, graphId, onGraphChange, a
   // afterwards, but this callback closes over that state from render — the update never
   // reached it and every agent-requested language hint was dropped (2026-09-10).
   const callWhisperTranscription = useCallback(async (blob: Blob, fileName: string, languageOverride?: string | null) => {
+    const whisperLanguage = languageOverride || (!audioAutoDetect && audioLanguage ? audioLanguage : '');
+    // The transcription model picked in Model settings (2026-12-06).
+    const engine = getStoredTranscribeEngine();
+    if (engine === 'cloudflare') return transcribePieceCloudflare(blob, fileName, whisperLanguage, getApiToken() || '');
     const formData = new FormData();
     formData.append('file', blob, fileName);
-    formData.append('model', 'whisper-1');
+    formData.append('model', openAiModelFor(engine));
     formData.append('userId', userId);
-    const whisperLanguage = languageOverride || (!audioAutoDetect && audioLanguage ? audioLanguage : '');
     if (whisperLanguage) {
       formData.append('language', whisperLanguage);
     }
@@ -2240,6 +2244,8 @@ export default function AgentChat({ userId, userEmail, graphId, onGraphChange, a
           agentId: agentId || undefined,
           activeHtmlNodeId: lastHtmlNodeIdRef.current || undefined,
           model: model || undefined,
+          // The transcription model picked in Model settings; applied to transcribe_contact_recording.
+          transcribeEngine: getStoredTranscribeEngine() || undefined,
           // Pass auth token explicitly so agent can call authenticated tools
           authToken: (() => {
             try {

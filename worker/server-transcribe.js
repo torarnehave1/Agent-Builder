@@ -118,10 +118,10 @@ export function formatClock(ms) {
 // keyOpts (2026-12-02): { userId, requireUserKey }. userId lets openai-worker pay with that user's own
 // OpenAI key (trusted over the binding). requireUserKey (vegr.ai) makes it refuse instead of falling
 // back to the platform key; that refusal stops the whole transcription (code 'no_key').
-async function whisper(env, blob, fileName, language, keyOpts = {}) {
+async function whisper(env, blob, fileName, language, keyOpts = {}, model = 'whisper-1') {
   const fd = new FormData()
   fd.append('file', blob, fileName)
-  fd.append('model', 'whisper-1')
+  fd.append('model', model)
   if (language) fd.append('language', language)
   if (keyOpts.userId) fd.append('userId', keyOpts.userId)
   const headers = keyOpts.requireUserKey ? { 'X-Require-User-Key': '1' } : undefined
@@ -150,11 +150,17 @@ async function whisper(env, blob, fileName, language, keyOpts = {}) {
 // with start times. It is paid by the platform, not with the caller's OpenAI key, and the audio
 // goes to Cloudflare instead of OpenAI. 'openai' stays the default; nothing changes for a caller
 // that names no engine.
+// 'gpt-transcribe' (same day): OpenAI's successor to whisper-1, through the same openai-worker
+// door and the same key rule. It returns no timestamps, so its text is stamped per part, like
+// whisper-1's here. The person picks one of the three in the app (Transkripsjon); the pick is
+// sent with the request and wins over whatever the assistant put in the tool call.
 export const ENGINES = {
-  openai: { model: 'whisper-1' },
-  cloudflare: { model: '@cf/openai/whisper-large-v3-turbo' },
+  openai: { model: 'whisper-1', label: 'OpenAI whisper-1' },
+  'gpt-transcribe': { model: 'gpt-transcribe', label: 'OpenAI gpt-transcribe' },
+  cloudflare: { model: '@cf/openai/whisper-large-v3-turbo', label: 'Cloudflare Whisper large-v3-turbo' },
 }
-export const engineOf = (name) => (name === 'cloudflare' ? 'cloudflare' : 'openai')
+export const isEngine = (name) => typeof name === 'string' && Object.prototype.hasOwnProperty.call(ENGINES, name)
+export const engineOf = (name) => (isEngine(name) ? name : 'openai')
 const CF_CONCURRENCY = 2
 
 function toBase64(bytes) {
@@ -173,6 +179,18 @@ async function cfWhisper(env, blob, language) {
     .map((sg) => ({ start: Number(sg.start) || 0, text: String(sg.text || '').trim() }))
     .filter((sg) => sg.text)
   return { text: String(out?.text || '').trim(), segments, seconds: Number(out?.transcription_info?.duration) || 0 }
+}
+
+/**
+ * One piece through the Cloudflare engine, for a browser that has already cut the recording up
+ * (the apps' own audio-file transcription sends 2-minute WAV pieces). Returns
+ * { text, segments, seconds, model, ms }. The OpenAI engines are not offered here: a browser
+ * reaches them at openai-worker /audio, with the person's own key.
+ */
+export async function transcribePieceCloudflare(env, blob, language) {
+  const started = Date.now()
+  const r = await cfWhisper(env, blob, language)
+  return { ...r, model: ENGINES.cloudflare.model, ms: Date.now() - started }
 }
 
 // Segments of one piece -> "[mm:ss] …" paragraphs, a new one about every minute, each stamped with
@@ -238,7 +256,7 @@ async function whisperPieces(env, pieces, { ext, contentType, language, concurre
           const r = await cfWhisper(env, blob, language)
           results[i] = { ok: true, text: r.text, segments: r.segments, seconds: r.seconds }
         } else {
-          results[i] = { ok: true, text: await whisper(env, blob, `part_${i + 1}.${ext}`, language, keyOpts) }
+          results[i] = { ok: true, text: await whisper(env, blob, `part_${i + 1}.${ext}`, language, keyOpts, ENGINES[eng].model) }
         }
       } catch (e) {
         if (e.code === 'no_key') throw e
