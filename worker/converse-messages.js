@@ -136,3 +136,38 @@ export function textifyForeignServerCalls(messages, serverNames) {
     return { ...m, content }
   })
 }
+
+// A direct call is written by the model without the tool's schema in front of it, and some models
+// then write every value as text: "true", "30", '{"graphId":"…"}'. The server refuses those
+// ("expected boolean, received string"; seen 2026-12-07, run_flow refused three times in a row and
+// the flow never ran). Here a text value is turned into the type the schema asks for, when the
+// text says exactly that and the schema does not also accept text. Anything else is left as it
+// is, so the server still refuses what is really wrong.
+export function fitArgsToSchema(input, schema) {
+  const props = schema?.properties
+  if (!input || typeof input !== 'object' || Array.isArray(input) || !props) return input
+  const typesOf = (s) => {
+    if (!s || typeof s !== 'object') return []
+    const alts = [s, ...(Array.isArray(s.anyOf) ? s.anyOf : []), ...(Array.isArray(s.oneOf) ? s.oneOf : [])]
+    return alts.flatMap((a) => (Array.isArray(a?.type) ? a.type : a?.type ? [a.type] : []))
+  }
+  const out = { ...input }
+  for (const [k, v] of Object.entries(input)) {
+    if (typeof v !== 'string' || !Object.prototype.hasOwnProperty.call(props, k)) continue
+    const types = typesOf(props[k])
+    if (!types.length || types.includes('string')) continue
+    const t = v.trim()
+    if (types.includes('boolean') && (t === 'true' || t === 'false')) { out[k] = t === 'true'; continue }
+    if ((types.includes('number') || types.includes('integer')) && /^-?\d+(\.\d+)?$/.test(t)) {
+      const n = Number(t)
+      if (types.includes('number') || Number.isInteger(n)) { out[k] = n; continue }
+    }
+    if ((types.includes('object') && t.startsWith('{')) || (types.includes('array') && t.startsWith('['))) {
+      try {
+        const p = JSON.parse(t)
+        if (p && typeof p === 'object' && Array.isArray(p) === t.startsWith('[')) out[k] = p
+      } catch { /* not JSON: left as text, the server says what is wrong */ }
+    }
+  }
+  return out
+}

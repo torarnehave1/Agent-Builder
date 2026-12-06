@@ -23,7 +23,7 @@ import { isOpenAICompatibleModel } from './chat-providers.js'
 import { COMPACT_BETA, COMPACT_TRIGGER_TOKENS, DAILY_LIMIT_USD, DAILY_LIMIT_SUPERADMIN_USD, addResponseUsage, newUsage, pickConverseModel } from './converse-cost.js'
 import { browserCommand, browserStatus } from './browser-bridge.js'
 import { runCompat, toClaudeMessages, mcp, resultText } from './converse-compat.js'
-import { closeDanglingCalls, pickMessageText, textifyForeignServerCalls } from './converse-messages.js'
+import { closeDanglingCalls, pickMessageText, textifyForeignServerCalls, fitArgsToSchema } from './converse-messages.js'
 import { loadActiveConnectors, connectorServers, connectorToolsets, connectorCatalogBlock, connectorCompatNote } from './connectors.js'
 import { TOOL_DEFINITIONS } from './tool-definitions.js'
 import { executeTool } from './tool-executors.js'
@@ -457,7 +457,8 @@ async function runDirectCalls(env, token, blocks, send, userId, messages = [], e
     }
     try {
       const tool = await schemaOf(name)
-      const input = b.input && typeof b.input === 'object' ? b.input : {}
+      // Text values are turned into the schema's types first ("true" → true): see fitArgsToSchema.
+      const input = fitArgsToSchema(b.input && typeof b.input === 'object' ? b.input : {}, tool?.inputSchema)
       const props = tool?.inputSchema?.properties || {}
       const unknown = Object.keys(input).filter((k) => !(k in props))
       const missing = (tool?.inputSchema?.required || []).filter((k) => !(k in input))
