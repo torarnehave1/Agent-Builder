@@ -23,6 +23,9 @@ if (!fs.existsSync(BUNDLE)) {
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'provision-graphs-'))
+// The copy is removed when the test ends, pass or fail. Left behind, 500 of these filled the
+// system disk (2026-12-06). test-temp-cleanup.mjs fails a test that makes a folder and keeps it.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }))
 for (const f of fs.readdirSync(dir)) if (f.endsWith('.js')) fs.copyFileSync(path.join(dir, f), path.join(tmp, f))
 fs.writeFileSync(path.join(tmp, 'package.json'), '{"type":"module"}')
 fs.symlinkSync(path.join(dir, 'node_modules'), path.join(tmp, 'node_modules'))

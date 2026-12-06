@@ -8,6 +8,9 @@ import { fileURLToPath } from 'url'
 
 const dir = path.dirname(fileURLToPath(import.meta.url))
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'contacts-between-'))
+// The copy is removed when the test ends, pass or fail. Left behind, 500 of these filled the
+// system disk (2026-12-06). test-temp-cleanup.mjs fails a test that makes a folder and keeps it.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }))
 for (const f of fs.readdirSync(dir)) if (f.endsWith('.js')) fs.copyFileSync(path.join(dir, f), path.join(tmp, f))
 const { executeTool } = await import(path.join(tmp, 'tool-executors.js'))
 
