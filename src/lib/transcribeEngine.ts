@@ -2,11 +2,10 @@
 // the list, not by phrasing it in a message). It applies to an audio file transcribed in the
 // browser here and to transcribe_contact_recording when the agent calls it: the pick is sent with
 // the chat request and agent-worker puts it in the tool call itself.
-// '' = Standard: whisper-1, as before.
-export type TranscribeEngine = '' | 'openai' | 'gpt-transcribe' | 'cloudflare';
+// Three real models; whisper-1 is picked until the person picks another (architect 2026-12-06, option B).
+export type TranscribeEngine = 'openai' | 'gpt-transcribe' | 'cloudflare';
 
 export const TRANSCRIBE_ENGINES: { id: TranscribeEngine; name: string; badge: string; description: string }[] = [
-  { id: '', name: 'Standard', badge: 'OpenAI', description: 'whisper-1 with your own OpenAI key, as before.' },
   { id: 'openai', name: 'OpenAI whisper-1', badge: 'OpenAI', description: 'Your own OpenAI key. One timestamp per part. OpenAI shuts this model down 26 Feb 2027.' },
   { id: 'gpt-transcribe', name: 'OpenAI gpt-transcribe', badge: 'OpenAI', description: 'The successor to whisper-1. Your own OpenAI key. One timestamp per part.' },
   { id: 'cloudflare', name: 'Cloudflare Whisper large-v3-turbo', badge: 'Workers AI', description: 'Runs on Cloudflare, paid by the platform; no OpenAI key. A recording gets a timestamp about every minute.' },
@@ -18,9 +17,9 @@ const AGENT_API = 'https://agent.vegvisr.org';
 export function getStoredTranscribeEngine(): TranscribeEngine {
   try {
     const s = localStorage.getItem(KEY) || '';
-    return TRANSCRIBE_ENGINES.some((e) => e.id === s) ? (s as TranscribeEngine) : '';
+    return TRANSCRIBE_ENGINES.some((e) => e.id === s) ? (s as TranscribeEngine) : 'openai';
   } catch {
-    return '';
+    return 'openai';
   }
 }
 

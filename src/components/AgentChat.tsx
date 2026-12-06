@@ -2245,7 +2245,7 @@ export default function AgentChat({ userId, userEmail, graphId, onGraphChange, a
           activeHtmlNodeId: lastHtmlNodeIdRef.current || undefined,
           model: model || undefined,
           // The transcription model picked in Model settings; applied to transcribe_contact_recording.
-          transcribeEngine: getStoredTranscribeEngine() || undefined,
+          transcribeEngine: getStoredTranscribeEngine(),
           // Pass auth token explicitly so agent can call authenticated tools
           authToken: (() => {
             try {

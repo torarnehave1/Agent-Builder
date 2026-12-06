@@ -330,7 +330,7 @@ export default function ModelSettings({ model, onChange, resolvedTheme = 'dark' 
             const selected = engine === e.id;
             return (
               <button
-                key={e.id || 'standard'}
+                key={e.id}
                 type="button"
                 onClick={() => pickEngine(e.id)}
                 className={`w-full text-left rounded-xl border px-4 py-4 transition-colors ${
