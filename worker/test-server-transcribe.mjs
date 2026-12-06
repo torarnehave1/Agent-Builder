@@ -2,7 +2,7 @@
 // Optional real-file check: REAL_WEBM=/path/to/recording.webm node test-server-transcribe.mjs
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { splitWebm, transcribeAudioBytes, isWebm, formatClock, WHISPER_MAX_BYTES } from './server-transcribe.js'
+import { engineOf, segmentParagraphs, splitWebm, transcribeAudioBytes, isWebm, formatClock, WHISPER_MAX_BYTES } from './server-transcribe.js'
 
 // --- tiny EBML writer ---------------------------------------------------------------------------
 const idBytes = (id) => { const out = []; let v = id; while (v > 0) { out.unshift(v & 0xff); v = Math.floor(v / 256) } return out }
@@ -96,6 +96,59 @@ if (real && fs.existsSync(real)) {
   assert.match(lines[1], /Feil i denne delen/)
   assert.match(lines.at(-1), new RegExp(`tekst ${ps.length}$`))
   console.log(`real file: ${(buf.length / 1048576).toFixed(1)} MB → ${ps.length} pieces, starts ${ps.map(p => formatClock(p.startMs)).join(' ')}`)
+}
+
+// ── Engines (2026-12-06) ──────────────────────────────────────────────────────────────────────
+// The default names its model and how long it took; nothing else changes for a caller with no engine.
+{
+  const r = await transcribeAudioBytes(fakeEnv(), file, { fileName: 'a.webm' })
+  assert.equal(r.engine, 'openai')
+  assert.equal(r.model, 'whisper-1')
+  assert.equal(typeof r.ms, 'number')
+  assert.equal(engineOf('whisper'), 'openai', 'an unknown engine is the default, never an error half-way')
+}
+
+// engine 'cloudflare': Workers AI is called, not openai-worker; the text gets a stamp about every
+// minute from the segments' own start times.
+{
+  const env = fakeEnv()
+  const aiCalls = []
+  env.AI = {
+    run: async (model, input) => {
+      aiCalls.push({ model, audioChars: input.audio.length, language: input.language, task: input.task })
+      return {
+        text: 'en to tre',
+        transcription_info: { duration: 130 },
+        segments: [{ start: 0, text: ' en' }, { start: 20.4, text: 'to ' }, { start: 61, text: 'tre' }, { start: 125.9, text: '' }],
+      }
+    },
+  }
+  const r = await transcribeAudioBytes(env, file, { fileName: 'a.webm', engine: 'cloudflare' })
+  assert.equal(env.calls.length, 0, 'OpenAI is not called')
+  assert.equal(aiCalls.length, 1)
+  assert.equal(aiCalls[0].model, '@cf/openai/whisper-large-v3-turbo')
+  assert.equal(aiCalls[0].language, 'no')
+  assert.equal(aiCalls[0].task, 'transcribe')
+  assert.equal(aiCalls[0].audioChars, Math.ceil(file.length / 3) * 4, 'the whole piece, base64')
+  assert.equal(r.text, '[00:00] en to\n\n[01:01] tre')
+  assert.deepEqual([r.engine, r.model, r.audioSeconds, r.failed], ['cloudflare', '@cf/openai/whisper-large-v3-turbo', 130, 0])
+}
+
+// A piece that starts 9 minutes in: its segments are stamped from the whole recording's clock.
+assert.equal(segmentParagraphs([{ start: 5, text: 'a' }, { start: 70, text: 'b' }], 540_000), '[09:05] a\n\n[10:10] b')
+assert.equal(segmentParagraphs([], 0), '')
+
+// No AI binding: refused in words, and since that is every part, nothing comes back as text.
+await assert.rejects(() => transcribeAudioBytes(fakeEnv(), file, { fileName: 'a.webm', engine: 'cloudflare' }), /Workers AI is not available/)
+
+// Every part failed (an expired key, 2026-12-06): an error, not a transcript made of error lines.
+{
+  const env = fakeEnv()
+  env.OPENAI_WORKER = { fetch: async () => new Response(JSON.stringify({ error: { message: 'Your API key has been invalidated.' } }), { status: 401 }) }
+  await assert.rejects(
+    () => transcribeAudioBytes(env, file, { fileName: 'a.webm' }),
+    (e) => /failed in the only part \(whisper-1\): Your API key has been invalidated\. Nothing was saved\./.test(e.message),
+  )
 }
 
 console.log('test-server-transcribe: all assertions passed')

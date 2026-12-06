@@ -3551,6 +3551,8 @@ export default {
           input.language = str('language')
           // vegr.ai's MCP tool (2026-12-02): pay only with the caller's own OpenAI key, never the platform's.
           if (body.requireUserKey === true) input.requireUserKey = true
+          // The engine to compare (2026-12-06): 'cloudflare' = Whisper on Workers AI; anything else is OpenAI.
+          if (body.engine === 'cloudflare') input.engine = 'cloudflare'
           if (!input.recordingId) return new Response(JSON.stringify({ success: false, error: 'recordingId is required' }), { status: 400, headers: corsHeaders })
         }
         try {

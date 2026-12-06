@@ -13053,7 +13053,7 @@ async function executeTranscribeContactRecording(input, env) {
     if (declaredBytes > SERVER_TRANSCRIBE_RANGE_MAX_BYTES) {
       throw new Error(`The recording is ${mb} MB; server transcription of MP4/M4A takes at most ${SERVER_TRANSCRIBE_RANGE_MAX_BYTES / 1048576} MB. Nothing was transcribed.`)
     }
-    tx = await transcribeMp4FromUrl(env, recordingUrl, declaredBytes, { language: input.language || 'no', userId, requireUserKey: input.requireUserKey === true })
+    tx = await transcribeMp4FromUrl(env, recordingUrl, declaredBytes, { language: input.language || 'no', userId, requireUserKey: input.requireUserKey === true, engine: input.engine })
   } else {
     const buf = new Uint8Array(await audioRes.arrayBuffer())
     tx = await transcribeAudioBytes(env, buf, {
@@ -13062,9 +13062,11 @@ async function executeTranscribeContactRecording(input, env) {
       language: input.language || 'no',
       userId,
       requireUserKey: input.requireUserKey === true,
+      engine: input.engine,
     })
   }
   if (!tx.text) throw new Error('Whisper returned no text for this recording')
+  const took = `${tx.model} · ${Math.round((tx.ms || 0) / 1000)} s`
 
   // What the transcript is OF: the contact for an interaction, the recording's own name otherwise.
   const contactName = row ? (row.contact_name || 'Ukjent kontakt') : null
@@ -13079,7 +13081,7 @@ async function executeTranscribeContactRecording(input, env) {
     id: nodeId,
     label: `# ${title}`,
     type: 'fulltext',
-    info: `**${subject}** · ${dateLabel} kl. ${timeLabel} · ${tx.chunks} del${tx.chunks === 1 ? '' : 'er'}\n\n${tx.text}`,
+    info: `**${subject}** · ${dateLabel} kl. ${timeLabel} · ${tx.chunks} del${tx.chunks === 1 ? '' : 'er'} · ${took}\n\n${tx.text}`,
     color: '#4A90D9',
     bibl: [recordingUrl],
     visible: true,
@@ -13141,7 +13143,7 @@ async function executeTranscribeContactRecording(input, env) {
     success: true,
     message:
       `Transcribed ${row ? `the recording with ${contactName}` : `the audio-portfolio recording "${subject}"`} (${dateLabel} kl. ${timeLabel}): ${tx.chunks} part(s), ` +
-      `${tx.text.length} characters${tx.failed ? `, ${tx.failed} part(s) FAILED` : ''}. ` +
+      `${tx.text.length} characters${tx.failed ? `, ${tx.failed} part(s) FAILED` : ''}, with ${tx.model} in ${Math.round((tx.ms || 0) / 1000)} s${tx.audioSeconds ? ` (${Math.round(tx.audioSeconds / 60)} min of audio)` : ''}. ` +
       `Saved as node ${nodeId} in graph ${graphId} (${viewerUrl}). ` +
       (!row
         ? 'The recording is on no ContactHub interaction, so no interaction note was written.'
@@ -13157,6 +13159,10 @@ async function executeTranscribeContactRecording(input, env) {
     loggedAt: (row ? row.logged_at : portfolioOnly.createdAt) || null,
     chunks: tx.chunks,
     failedChunks: tx.failed,
+    engine: tx.engine,
+    model: tx.model,
+    seconds: Math.round((tx.ms || 0) / 1000),
+    audioSeconds: tx.audioSeconds || 0,
     chars: tx.text.length,
     notesUpdated,
     transcript: tx.text,

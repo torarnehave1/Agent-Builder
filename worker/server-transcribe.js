@@ -143,13 +143,59 @@ async function whisper(env, blob, fileName, language, keyOpts = {}) {
   throw lastErr
 }
 
+// ── Engines (2026-12-06) ──────────────────────────────────────────────────────────────────────
+// whisper-1 shuts down 26 Feb 2027 and its successor at OpenAI (gpt-transcribe) returns no
+// timestamps. 'cloudflare' is the second engine, so the two can be compared on real recordings
+// before one is chosen: Whisper large-v3-turbo on Workers AI (env.AI), which returns segments
+// with start times. It is paid by the platform, not with the caller's OpenAI key, and the audio
+// goes to Cloudflare instead of OpenAI. 'openai' stays the default; nothing changes for a caller
+// that names no engine.
+export const ENGINES = {
+  openai: { model: 'whisper-1' },
+  cloudflare: { model: '@cf/openai/whisper-large-v3-turbo' },
+}
+export const engineOf = (name) => (name === 'cloudflare' ? 'cloudflare' : 'openai')
+const CF_CONCURRENCY = 2
+
+function toBase64(bytes) {
+  let bin = ''
+  const STEP = 0x8000
+  for (let i = 0; i < bytes.length; i += STEP) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + STEP))
+  return btoa(bin)
+}
+
+// One piece through Workers AI. Returns { text, segments:[{ start (seconds into the piece), text }], seconds }.
+async function cfWhisper(env, blob, language) {
+  if (!env.AI?.run) throw new Error('Cloudflare Workers AI is not available here (no AI binding)')
+  const audio = toBase64(new Uint8Array(await blob.arrayBuffer()))
+  const out = await env.AI.run(ENGINES.cloudflare.model, { audio, task: 'transcribe', ...(language ? { language } : {}) })
+  const segments = (Array.isArray(out?.segments) ? out.segments : [])
+    .map((sg) => ({ start: Number(sg.start) || 0, text: String(sg.text || '').trim() }))
+    .filter((sg) => sg.text)
+  return { text: String(out?.text || '').trim(), segments, seconds: Number(out?.transcription_info?.duration) || 0 }
+}
+
+// Segments of one piece -> "[mm:ss] …" paragraphs, a new one about every minute, each stamped with
+// where it starts in the WHOLE recording (the piece's own start + the segment's).
+export function segmentParagraphs(segments, pieceStartMs, everyMs = 60_000) {
+  const paras = []
+  for (const sg of segments) {
+    const at = (pieceStartMs || 0) + Math.round(sg.start * 1000)
+    const last = paras[paras.length - 1]
+    if (!last || at - last.at >= everyMs) paras.push({ at, text: sg.text })
+    else last.text += ` ${sg.text}`
+  }
+  return paras.map((p) => `[${formatClock(p.at)}] ${p.text}`).join('\n\n')
+}
+
 /**
  * Transcribe audio bytes. A file over the Whisper limit is split without re-encoding: WebM at
  * Cluster boundaries, MP4/M4A, WAV and MP3 by audio-split.js; any other format must fit in one
- * call. Returns { text, chunks, failed }.
- * text is "[mm:ss] …" paragraphs, one per piece, like the chat's browser transcription.
+ * call. Returns { text, chunks, failed, engine, model, ms, audioSeconds }.
+ * text is "[mm:ss] …" paragraphs: one per piece with engine 'openai', like the chat's browser
+ * transcription; about one a minute with engine 'cloudflare', which knows where each sentence starts.
  */
-export async function transcribeAudioBytes(env, buf, { fileName = 'audio.webm', contentType = 'audio/webm', language = 'no', userId = null, requireUserKey = false } = {}) {
+export async function transcribeAudioBytes(env, buf, { fileName = 'audio.webm', contentType = 'audio/webm', language = 'no', userId = null, requireUserKey = false, engine = 'openai' } = {}) {
   let pieces
   let pieceExt = null
   if (buf.length <= WHISPER_MAX_BYTES) {
@@ -170,13 +216,16 @@ export async function transcribeAudioBytes(env, buf, { fileName = 'audio.webm', 
     if (tooBig) throw new Error(`A ${split.format} piece is ${(tooBig.bytes / 1048576).toFixed(1)} MB and cannot be made smaller; Whisper takes at most 24 MB.`)
   }
   const ext = pieceExt || (fileName.split('.').pop() || 'webm').toLowerCase()
-  return whisperPieces(env, pieces, { ext, contentType, language, concurrency: CONCURRENCY, partsOf: (p) => p.parts, keyOpts: { userId, requireUserKey } })
+  return whisperPieces(env, pieces, { ext, contentType, language, concurrency: CONCURRENCY, partsOf: (p) => p.parts, keyOpts: { userId, requireUserKey }, engine })
 }
 
 // Send pieces to Whisper, `concurrency` at a time, and join the text. partsOf(piece) gives the
 // piece's bytes (may be async: the range path fetches them only now, so they are freed as soon
 // as that piece is sent).
-async function whisperPieces(env, pieces, { ext, contentType, language, concurrency, partsOf, keyOpts = {} }) {
+async function whisperPieces(env, pieces, { ext, contentType, language, concurrency, partsOf, keyOpts = {}, engine = 'openai' }) {
+  const eng = engineOf(engine)
+  const started = Date.now()
+  if (eng === 'cloudflare') concurrency = Math.min(concurrency, CF_CONCURRENCY)
   const results = new Array(pieces.length)
   let next = 0
   const worker = async () => {
@@ -185,22 +234,43 @@ async function whisperPieces(env, pieces, { ext, contentType, language, concurre
       const piece = pieces[i]
       try {
         const blob = new Blob(await partsOf(piece), { type: contentType })
-        results[i] = { ok: true, text: await whisper(env, blob, `part_${i + 1}.${ext}`, language, keyOpts) }
+        if (eng === 'cloudflare') {
+          const r = await cfWhisper(env, blob, language)
+          results[i] = { ok: true, text: r.text, segments: r.segments, seconds: r.seconds }
+        } else {
+          results[i] = { ok: true, text: await whisper(env, blob, `part_${i + 1}.${ext}`, language, keyOpts) }
+        }
       } catch (e) {
         if (e.code === 'no_key') throw e
-        results[i] = { ok: false, text: `[Feil i denne delen: ${e.message}]` }
+        results[i] = { ok: false, error: e.message, text: `[Feil i denne delen: ${e.message}]` }
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, pieces.length) }, worker))
+  // Every part failed: there is no transcript, only error lines. Until 2026-12-06 those lines were
+  // returned as the text, so a recording whose key had expired was saved, summarised and tagged as
+  // done from six copies of "Your API key has been invalidated".
+  const failed = results.filter(r => !r.ok)
+  if (failed.length === pieces.length) {
+    throw new Error(`Transcription failed in ${pieces.length === 1 ? 'the only part' : `all ${pieces.length} parts`} (${ENGINES[eng].model}): ${String(failed[0].error || 'unknown error').replace(/[.\s]+$/, '')}. Nothing was saved.`)
+  }
   const text = pieces
-    .map((p, i) => (results[i].text ? `[${formatClock(p.startMs)}] ${results[i].text}` : ''))
+    .map((p, i) => {
+      const r = results[i]
+      if (r.ok && r.segments?.length) return segmentParagraphs(r.segments, p.startMs)
+      return r.text ? `[${formatClock(p.startMs)}] ${r.text}` : ''
+    })
     .filter(Boolean)
     .join('\n\n')
   return {
     text,
     chunks: pieces.length,
-    failed: results.filter(r => !r.ok).length,
+    failed: failed.length,
+    engine: eng,
+    model: ENGINES[eng].model,
+    ms: Date.now() - started,
+    // Only the Cloudflare engine says how long the audio it heard was.
+    audioSeconds: Math.round(results.reduce((n, r) => n + (r.seconds || 0), 0)),
   }
 }
 
@@ -228,7 +298,7 @@ async function fetchRange(fetchFn, url, start, end) { // [start, end)
  * Transcribe a plain MP4/M4A at `url` of `totalBytes` bytes without holding it in memory.
  * The URL must answer Range requests with 206 (R2 does). Same result shape as transcribeAudioBytes.
  */
-export async function transcribeMp4FromUrl(env, url, totalBytes, { language = 'no', fetchFn = fetch, userId = null, requireUserKey = false } = {}) {
+export async function transcribeMp4FromUrl(env, url, totalBytes, { language = 'no', fetchFn = fetch, userId = null, requireUserKey = false, engine = 'openai' } = {}) {
   const u32 = (b, p) => ((b[p] << 24) >>> 0) + (b[p + 1] << 16) + (b[p + 2] << 8) + b[p + 3]
   let moov = null
   let p = 0
@@ -261,5 +331,5 @@ export async function transcribeMp4FromUrl(env, url, totalBytes, { language = 'n
     }
     return out
   }
-  return whisperPieces(env, pieces, { ext: 'm4a', contentType: 'audio/mp4', language, concurrency: RANGE_CONCURRENCY, partsOf, keyOpts: { userId, requireUserKey } })
+  return whisperPieces(env, pieces, { ext: 'm4a', contentType: 'audio/mp4', language, concurrency: RANGE_CONCURRENCY, partsOf, keyOpts: { userId, requireUserKey }, engine })
 }
