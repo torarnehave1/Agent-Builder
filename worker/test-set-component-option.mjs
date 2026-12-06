@@ -67,6 +67,9 @@ check('badges: "all", "alle" or a number 0–20',
   resolveComponentOption('graph-portfolio', 'badges', 'all').value === 'all' && resolveComponentOption('graph-portfolio', 'badges', 'Alle').value === 'all' &&
   resolveComponentOption('graph-portfolio', 'badges', '05').value === '5' && !resolveComponentOption('graph-portfolio', 'badges', '21').ok &&
   !resolveComponentOption('graph-portfolio', 'badges', '-1').ok && !resolveComponentOption('graph-portfolio', 'badges', 'many').ok)
+check('categories: "all" or a number 0–20; the default is none',
+  resolveComponentOption('graph-portfolio', 'categories', 'all').value === 'all' && resolveComponentOption('graph-portfolio', 'categories', '0').value === '0' &&
+  !resolveComponentOption('graph-portfolio', 'categories', 'on').ok)
 check('limit is a whole number in range', resolveComponentOption('graph-portfolio', 'limit', '12').value === '12' &&
   !resolveComponentOption('graph-portfolio', 'limit', '-1').ok && !resolveComponentOption('graph-portfolio', 'limit', '1e3').ok)
 check('a title cannot carry markup or break out of the attribute',

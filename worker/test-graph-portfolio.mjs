@@ -34,7 +34,7 @@ const need = [
   'shareLink', 'deepLinkId', 'withoutDeepLink', 'shareTargets',
   'isPasswordProtected', 'passwordMatches', 'realtimeVideoUrl', 'cssForHtmlNode',
   'withAccept', 'tokenHeaders', 'inAreas', 'nextFrameHeight', 'cloudflareVideo',
-  'frontPlan', 'splitStories', 'readFront', 'placeFront', 'searchRows', 'badgePlan',
+  'frontPlan', 'splitStories', 'readFront', 'placeFront', 'searchRows', 'badgePlan', 'graphCategories',
 ]
 for (const n of need) {
   if (!parts[n]) { console.error(`FAIL: function ${n} not found in components/graph-portfolio.js`); process.exit(1) }
@@ -535,6 +535,16 @@ check('areas narrow World rows like a chip does',
   check('0 shows no badge and counts them all', api.badgePlan(five, 0).shown.length === 0 && api.badgePlan(five, 0).hidden.length === 5)
   check('no areas: nothing shown, nothing hidden', api.badgePlan([], 3).shown.length === 0 && api.badgePlan(undefined, 3).hidden.length === 0)
   check('the plan does not change the list it was given', five.length === 5)
+}
+
+// Categories (data-categories, 2026-12-06): metadata.category, split on # as the app does.
+{
+  const cats = api.graphCategories({ metadata: { category: '#SUKSESSHISTORIE #Fred #Speilbilder #Kjærlighet' } })
+  check('"#A #B" gives each category, in order and as written', cats.join('|') === 'SUKSESSHISTORIE|Fred|Speilbilder|Kjærlighet')
+  check('a category keeps its inner space', api.graphCategories({ metadata: { category: '#Human AI #Fred' } }).join('|') === 'Human AI|Fred')
+  check('"#Uncategorized" and an empty category give none', api.graphCategories({ metadata: { category: '#Uncategorized' } }).length === 0 && api.graphCategories({ metadata: {} }).length === 0 && api.graphCategories({}).length === 0)
+  check('a repeated category is shown once', api.graphCategories({ metadata: { category: '#Fred #Fred' } }).length === 1)
+  check('cardData carries the categories next to the areas', api.cardData({ id: 'x', title: 't', metadata: { category: '#Fred', metaArea: '#GRPSMT' } }, {}).categories.join() === 'Fred')
 }
 
 // Search (data-search="on", 2026-12-06): title and description, every word, case alike.

@@ -27,6 +27,7 @@ export const COMPONENT_OPTIONS = {
       gap: { attr: 'data-gap', ...whole(0, 64), default: '16', about: 'Pixels between the cards.' },
       limit: { attr: 'data-limit', ...whole(0, 500), default: '0', about: 'Show at most this many cards; 0 shows all.' },
       badges: { attr: 'data-badges', kind: 'count-or-all', max: 20, default: '3', about: 'How many meta-area badges a card shows: a number, or "all". When a graph has more, the card says how many are hidden (+2).' },
+      categories: { attr: 'data-categories', kind: 'count-or-all', max: 20, default: '0', about: 'How many category badges (the graph\'s own # categories) a card shows: a number, or "all". 0 shows none.' },
       lang: { attr: 'data-lang', ...oneOf(['no', 'en']), default: 'no', about: "The language of the component's own words." },
       title: { attr: 'data-title', kind: 'text', max: 120, default: '', about: 'A heading above the grid; empty removes it.' },
     },

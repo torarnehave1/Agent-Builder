@@ -18,6 +18,7 @@
 //        data-filters="auto"     (optional — "auto" | "on" | "off"; auto = chips when >1 area)
 //        data-search="off"       (optional — "on" | "off" (default); a search field above the grid)
 //        data-badges="3"         (optional — how many meta-area badges a card shows: a number, or "all"; default 3)
+//        data-categories="0"     (optional — how many category badges a card shows: a number, or "all"; default 0 = none)
 //        data-include="published" (optional — "published" (default) | "public", see below)
 //        data-title=""           (optional — heading above the grid)
 //        data-lang="no"          (optional — "no" | "en", default no)
@@ -52,6 +53,12 @@
 // them when pointed at — a card that showed three of five used to look as if the graph had three,
 // and a tag someone knew was on the graph seemed to be missing. data-badges="all" shows every one.
 // The area chips never depended on this: they count every area a graph has.
+//
+// CATEGORIES (2026-12-06). A graph's categories (metadata.category, "#Fred #Speilbilder") are the
+// green tags of the Graph Portfolio in the app. data-categories="all" (or a number) shows them on
+// the card too, before the meta areas and in their own colour, with the same "+N" when some are
+// left out. Default 0: a page that does not set the attribute looks exactly as before. "Uncategorized",
+// the app's placeholder for a graph without any, is never shown.
 //
 // THE CARD KEEPS THE READER ON THIS SITE. data-open="modal" (the default) reads the
 // graph and renders it in a dialog on the page — the visitor never leaves the
@@ -214,6 +221,19 @@
     return parseAreas(md.metaArea || '')
   }
 
+  // A row's categories, from metadata.category ("#Fred #Speilbilder"). Split on '#' only, as the
+  // app's Graph Portfolio does, and kept as written: a category is a word someone chose, not a
+  // key, so its case is theirs. The app's placeholder "Uncategorized" is no category.
+  function graphCategories (row) {
+    var md = (row && row.metadata) || {}
+    var out = []
+    String(md.category == null ? '' : md.category).split('#').forEach(function (part) {
+      var t = part.trim()
+      if (t && t.toLowerCase() !== 'uncategorized' && out.indexOf(t) === -1) out.push(t)
+    })
+    return out
+  }
+
   // Mirror the server's LIKE %term% so a chip never hides a card the server
   // returned for that very area (e.g. area "AI" inside "VEGR.AI").
   function matchesArea (row, area) {
@@ -321,6 +341,7 @@
       title: title,
       description: summarize(md.description || '', o.descMax),
       areas: graphAreas(row),
+      categories: graphCategories(row),
       nodeCount: row.nodeCount || 0,
       updated: fmtDate(row.updatedAt, o.lang),
       image: row.portfolioImagePath || '',
@@ -919,6 +940,8 @@
       'font:500 .74rem/1 inherit;color:var(--v-muted,rgba(127,127,127,.9))}',
       '.vgp-badge{padding:.28rem .5rem;border-radius:6px;background:rgba(127,127,127,.14)}',
       '.vgp-badge-more{background:transparent;border:1px solid rgba(127,127,127,.35);cursor:help}',
+      '.vgp-badge-cat{background:rgba(25,135,84,.16)}',
+      '.vgp-badge-cat.vgp-badge-more{background:transparent;border-color:rgba(25,135,84,.5)}',
       '.vgp-facts{white-space:nowrap}',
       '.vgp-msg{padding:1.1rem;font:400 .9rem/1.5 inherit;opacity:.75;text-align:center}',
       '.vgp-msg[data-error]{color:#c0392b;opacity:1}',
@@ -1209,21 +1232,27 @@
 
     var meta = document.createElement('div')
     meta.className = 'vgp-meta'
-    var plan = badgePlan(card.areas, typeof opts.badges === 'number' ? opts.badges : 3)
-    plan.shown.forEach(function (area) {
-      var b = document.createElement('span')
-      b.className = 'vgp-badge'
-      b.textContent = area
-      meta.appendChild(b)
-    })
-    if (plan.hidden.length) {
-      var more = document.createElement('span')
-      more.className = 'vgp-badge vgp-badge-more'
-      more.textContent = '+' + plan.hidden.length
-      more.title = plan.hidden.join(', ')
-      more.setAttribute('aria-label', '+' + plan.hidden.length + ': ' + plan.hidden.join(', '))
-      meta.appendChild(more)
+    // Categories first, then meta areas; each list has its own limit and its own "+N".
+    function badges (list, limit, cls) {
+      var plan = badgePlan(list, limit)
+      plan.shown.forEach(function (name) {
+        var b = document.createElement('span')
+        b.className = 'vgp-badge' + (cls ? ' ' + cls : '')
+        b.textContent = name
+        meta.appendChild(b)
+      })
+      if (plan.hidden.length) {
+        var more = document.createElement('span')
+        more.className = 'vgp-badge vgp-badge-more' + (cls ? ' ' + cls : '')
+        more.textContent = '+' + plan.hidden.length
+        more.title = plan.hidden.join(', ')
+        more.setAttribute('aria-label', '+' + plan.hidden.length + ': ' + plan.hidden.join(', '))
+        meta.appendChild(more)
+      }
     }
+    var catLimit = typeof opts.categories === 'number' ? opts.categories : 0
+    if (catLimit !== 0) badges(card.categories, catLimit, 'vgp-badge-cat')
+    badges(card.areas, typeof opts.badges === 'number' ? opts.badges : 3, '')
     // Count and date share ONE span so the separator can never wrap onto the next
     // line ahead of the date, which is what a separate dot element did once the
     // area badges filled the first row.
@@ -2318,11 +2347,14 @@
     var badgesRaw = (root.getAttribute('data-badges') || '3').trim().toLowerCase()
     var badges = badgesRaw === 'all' ? -1 : parseInt(badgesRaw, 10)
     if (isNaN(badges) || badges < 0) badges = badgesRaw === 'all' ? -1 : 3
+    var catsRaw = (root.getAttribute('data-categories') || '0').trim().toLowerCase()
+    var categories = catsRaw === 'all' ? -1 : parseInt(catsRaw, 10)
+    if (isNaN(categories) || categories < 0) categories = catsRaw === 'all' ? -1 : 0
     var include = (root.getAttribute('data-include') || (world ? 'all' : 'published')).trim().toLowerCase()
     var open = (root.getAttribute('data-open') || 'modal').trim().toLowerCase()
     if (open !== 'page' && open !== 'self') open = 'modal'
     var shareUrl = (root.getAttribute('data-share-url') || '').trim()
-    var opts = { lang: lang, t: t, viewer: viewer, target: target, limit: limit, descMax: DESC_MAX, open: open, shareUrl: shareUrl, headers: headers, world: world, badges: badges }
+    var opts = { lang: lang, t: t, viewer: viewer, target: target, limit: limit, descMax: DESC_MAX, open: open, shareUrl: shareUrl, headers: headers, world: world, badges: badges, categories: categories }
 
     injectStyle()
     root.classList.add('vgp')
