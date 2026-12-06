@@ -17,6 +17,7 @@
 //        data-sort="updated"     (optional — "updated" | "title" | "nodes", default updated)
 //        data-filters="auto"     (optional — "auto" | "on" | "off"; auto = chips when >1 area)
 //        data-search="off"       (optional — "on" | "off" (default); a search field above the grid)
+//        data-badges="3"         (optional — how many meta-area badges a card shows: a number, or "all"; default 3)
 //        data-include="published" (optional — "published" (default) | "public", see below)
 //        data-title=""           (optional — heading above the grid)
 //        data-lang="no"          (optional — "no" | "en", default no)
@@ -45,6 +46,12 @@
 // and it works together with the area chips: the chip picks the set, the field narrows it.
 // data-limit applies after the search, so a match that was cut off the grid can be found.
 // Off unless asked for: a page that does not set the attribute looks exactly as before.
+//
+// BADGES (2026-12-06). A card shows the graph's first data-badges meta areas (default 3, as it
+// always has). When a graph has more, a last badge says how many are not shown ("+2") and names
+// them when pointed at — a card that showed three of five used to look as if the graph had three,
+// and a tag someone knew was on the graph seemed to be missing. data-badges="all" shows every one.
+// The area chips never depended on this: they count every area a graph has.
 //
 // THE CARD KEEPS THE READER ON THIS SITE. data-open="modal" (the default) reads the
 // graph and renders it in a dialog on the page — the visitor never leaves the
@@ -911,6 +918,7 @@
       '.vgp-meta{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin-top:auto;padding-top:.5rem;',
       'font:500 .74rem/1 inherit;color:var(--v-muted,rgba(127,127,127,.9))}',
       '.vgp-badge{padding:.28rem .5rem;border-radius:6px;background:rgba(127,127,127,.14)}',
+      '.vgp-badge-more{background:transparent;border:1px solid rgba(127,127,127,.35);cursor:help}',
       '.vgp-facts{white-space:nowrap}',
       '.vgp-msg{padding:1.1rem;font:400 .9rem/1.5 inherit;opacity:.75;text-align:center}',
       '.vgp-msg[data-error]{color:#c0392b;opacity:1}',
@@ -1201,12 +1209,21 @@
 
     var meta = document.createElement('div')
     meta.className = 'vgp-meta'
-    card.areas.slice(0, 3).forEach(function (area) {
+    var plan = badgePlan(card.areas, typeof opts.badges === 'number' ? opts.badges : 3)
+    plan.shown.forEach(function (area) {
       var b = document.createElement('span')
       b.className = 'vgp-badge'
       b.textContent = area
       meta.appendChild(b)
     })
+    if (plan.hidden.length) {
+      var more = document.createElement('span')
+      more.className = 'vgp-badge vgp-badge-more'
+      more.textContent = '+' + plan.hidden.length
+      more.title = plan.hidden.join(', ')
+      more.setAttribute('aria-label', '+' + plan.hidden.length + ': ' + plan.hidden.join(', '))
+      meta.appendChild(more)
+    }
     // Count and date share ONE span so the separator can never wrap onto the next
     // line ahead of the date, which is what a separate dot element did once the
     // area badges filled the first row.
@@ -1235,6 +1252,13 @@
     applyGridStyle(grid, root)
     rows.forEach(function (row) { grid.appendChild(cardEl(cardData(row, opts), opts)) })
     host.appendChild(grid)
+  }
+
+  // Which of a card's meta areas get a badge. limit is a number, or -1 for all.
+  function badgePlan (areas, limit) {
+    var all = areas || []
+    if (limit < 0 || all.length <= limit) return { shown: all.slice(), hidden: [] }
+    return { shown: all.slice(0, limit), hidden: all.slice(limit) }
   }
 
   // The rows whose title or description holds EVERY word of the query, in the order given.
@@ -2291,11 +2315,14 @@
     var matchAll = root.getAttribute('data-match') === 'all'
     var filterMode = (root.getAttribute('data-filters') || 'auto').trim().toLowerCase()
     var searchOn = (root.getAttribute('data-search') || 'off').trim().toLowerCase() === 'on'
+    var badgesRaw = (root.getAttribute('data-badges') || '3').trim().toLowerCase()
+    var badges = badgesRaw === 'all' ? -1 : parseInt(badgesRaw, 10)
+    if (isNaN(badges) || badges < 0) badges = badgesRaw === 'all' ? -1 : 3
     var include = (root.getAttribute('data-include') || (world ? 'all' : 'published')).trim().toLowerCase()
     var open = (root.getAttribute('data-open') || 'modal').trim().toLowerCase()
     if (open !== 'page' && open !== 'self') open = 'modal'
     var shareUrl = (root.getAttribute('data-share-url') || '').trim()
-    var opts = { lang: lang, t: t, viewer: viewer, target: target, limit: limit, descMax: DESC_MAX, open: open, shareUrl: shareUrl, headers: headers, world: world }
+    var opts = { lang: lang, t: t, viewer: viewer, target: target, limit: limit, descMax: DESC_MAX, open: open, shareUrl: shareUrl, headers: headers, world: world, badges: badges }
 
     injectStyle()
     root.classList.add('vgp')

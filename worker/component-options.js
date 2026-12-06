@@ -26,6 +26,7 @@ export const COMPONENT_OPTIONS = {
       columns: { attr: 'data-columns', kind: 'columns', default: 'auto', about: '"auto" or a number of columns, 1–6.' },
       gap: { attr: 'data-gap', ...whole(0, 64), default: '16', about: 'Pixels between the cards.' },
       limit: { attr: 'data-limit', ...whole(0, 500), default: '0', about: 'Show at most this many cards; 0 shows all.' },
+      badges: { attr: 'data-badges', kind: 'count-or-all', max: 20, default: '3', about: 'How many meta-area badges a card shows: a number, or "all". When a graph has more, the card says how many are hidden (+2).' },
       lang: { attr: 'data-lang', ...oneOf(['no', 'en']), default: 'no', about: "The language of the component's own words." },
       title: { attr: 'data-title', kind: 'text', max: 120, default: '', about: 'A heading above the grid; empty removes it.' },
     },
@@ -42,6 +43,7 @@ export function describeComponentOptions(component) {
     allowed: o.kind === 'enum' ? o.values.join(' | ')
       : o.kind === 'int' ? `a whole number ${o.min}–${o.max}`
         : o.kind === 'columns' ? 'auto | 1–6'
+          : o.kind === 'count-or-all' ? `all | 0–${o.max}`
           : `text, at most ${o.max} characters`,
     about: o.about,
   }))
@@ -83,6 +85,13 @@ export function resolveComponentOption(component, option, value) {
   } else if (o.kind === 'columns') {
     out = raw.toLowerCase()
     if (out !== 'auto' && !/^[1-6]$/.test(out)) return { ok: false, error: `${key} must be "auto" or a number 1–6 (got "${raw}").` }
+  } else if (o.kind === 'count-or-all') {
+    out = raw.toLowerCase()
+    if (out === 'alle') out = 'all'
+    if (out !== 'all') {
+      if (!/^\d+$/.test(out) || parseInt(out, 10) > o.max) return { ok: false, error: `${key} must be "all" or a whole number 0–${o.max} (got "${raw}").` }
+      out = String(parseInt(out, 10))
+    }
   } else {
     // Text lands inside a double-quoted attribute. Markup and control characters are refused rather
     // than escaped away: a heading has no use for them, and refusing is easier to reason about.

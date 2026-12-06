@@ -34,7 +34,7 @@ const need = [
   'shareLink', 'deepLinkId', 'withoutDeepLink', 'shareTargets',
   'isPasswordProtected', 'passwordMatches', 'realtimeVideoUrl', 'cssForHtmlNode',
   'withAccept', 'tokenHeaders', 'inAreas', 'nextFrameHeight', 'cloudflareVideo',
-  'frontPlan', 'splitStories', 'readFront', 'placeFront', 'searchRows',
+  'frontPlan', 'splitStories', 'readFront', 'placeFront', 'searchRows', 'badgePlan',
 ]
 for (const n of need) {
   if (!parts[n]) { console.error(`FAIL: function ${n} not found in components/graph-portfolio.js`); process.exit(1) }
@@ -523,6 +523,18 @@ check('areas narrow World rows like a chip does',
 
   const empty = api.placeFront({}, api.readFront({ nodes: [text('x', 'Bare tekst uten overskrifter')] }, null))
   check('a graph without stories gives an empty placement', empty.more.length === 0 && empty.lead === null && empty.texts.length === 1)
+}
+
+// Badges (data-badges, 2026-12-06): three of five areas used to look like three.
+{
+  const five = ['GRPSMT', '20260604', 'GRPSMT-TORARNE', 'GRPSMT-DAGFINN', 'SAMMENDRAG']
+  const d = api.badgePlan(five, 3)
+  check('default 3: the first three are shown, the rest are counted, none is lost', d.shown.join() === 'GRPSMT,20260604,GRPSMT-TORARNE' && d.hidden.join() === 'GRPSMT-DAGFINN,SAMMENDRAG')
+  check('"all" (-1) shows every area and hides none', api.badgePlan(five, -1).shown.length === 5 && api.badgePlan(five, -1).hidden.length === 0)
+  check('a graph with exactly as many areas as the limit hides none', api.badgePlan(five.slice(0, 3), 3).hidden.length === 0)
+  check('0 shows no badge and counts them all', api.badgePlan(five, 0).shown.length === 0 && api.badgePlan(five, 0).hidden.length === 5)
+  check('no areas: nothing shown, nothing hidden', api.badgePlan([], 3).shown.length === 0 && api.badgePlan(undefined, 3).hidden.length === 0)
+  check('the plan does not change the list it was given', five.length === 5)
 }
 
 // Search (data-search="on", 2026-12-06): title and description, every word, case alike.

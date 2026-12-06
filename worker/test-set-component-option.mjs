@@ -63,6 +63,10 @@ check('data-search and search are the same option', resolveComponentOption('grap
 check('columns: auto and 1–6 only',
   resolveComponentOption('graph-portfolio', 'columns', '3').ok && resolveComponentOption('graph-portfolio', 'columns', 'auto').ok &&
   !resolveComponentOption('graph-portfolio', 'columns', '9').ok && !resolveComponentOption('graph-portfolio', 'columns', '2;x').ok)
+check('badges: "all", "alle" or a number 0–20',
+  resolveComponentOption('graph-portfolio', 'badges', 'all').value === 'all' && resolveComponentOption('graph-portfolio', 'badges', 'Alle').value === 'all' &&
+  resolveComponentOption('graph-portfolio', 'badges', '05').value === '5' && !resolveComponentOption('graph-portfolio', 'badges', '21').ok &&
+  !resolveComponentOption('graph-portfolio', 'badges', '-1').ok && !resolveComponentOption('graph-portfolio', 'badges', 'many').ok)
 check('limit is a whole number in range', resolveComponentOption('graph-portfolio', 'limit', '12').value === '12' &&
   !resolveComponentOption('graph-portfolio', 'limit', '-1').ok && !resolveComponentOption('graph-portfolio', 'limit', '1e3').ok)
 check('a title cannot carry markup or break out of the attribute',
