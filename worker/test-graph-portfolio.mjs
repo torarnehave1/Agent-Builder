@@ -34,7 +34,7 @@ const need = [
   'shareLink', 'deepLinkId', 'withoutDeepLink', 'shareTargets',
   'isPasswordProtected', 'passwordMatches', 'realtimeVideoUrl', 'cssForHtmlNode',
   'withAccept', 'tokenHeaders', 'inAreas', 'nextFrameHeight', 'cloudflareVideo',
-  'frontPlan', 'splitStories', 'readFront', 'placeFront',
+  'frontPlan', 'splitStories', 'readFront', 'placeFront', 'searchRows',
 ]
 for (const n of need) {
   if (!parts[n]) { console.error(`FAIL: function ${n} not found in components/graph-portfolio.js`); process.exit(1) }
@@ -523,6 +523,26 @@ check('areas narrow World rows like a chip does',
 
   const empty = api.placeFront({}, api.readFront({ nodes: [text('x', 'Bare tekst uten overskrifter')] }, null))
   check('a graph without stories gives an empty placement', empty.more.length === 0 && empty.lead === null && empty.texts.length === 1)
+}
+
+// Search (data-search="on", 2026-12-06): title and description, every word, case alike.
+{
+  const set = [
+    row('a', { title: 'Gruppesamtale 12. november', description: 'Om tillit og tempo i endring.' }),
+    row('b', { title: 'Gruppesamtale 26. november', description: 'Hvordan lytte uten å løse.' }),
+    row('c', { title: 'Årsplan', description: 'x'.repeat(400) + ' pusterom' }),
+  ]
+  const ids = (q) => api.searchRows(set, q).map((r) => r.id).join(',')
+  check('an empty query keeps every row, in order', ids('') === 'a,b,c' && ids('   ') === 'a,b,c')
+  check('a word in the title finds the graph', ids('årsplan') === 'c')
+  check('a word in the description finds the graph', ids('tillit') === 'a')
+  check('upper and lower case are alike, Norwegian letters too', ids('ÅRSPLAN') === 'c' && ids('LØSE') === 'b')
+  check('every word must occur, title and description together', ids('gruppesamtale lytte') === 'b' && ids('gruppesamtale pusterom') === '')
+  check('part of a word matches', ids('gruppe') === 'a,b')
+  check('a word past the card\'s shortened description still finds the graph',
+    ids('pusterom') === 'c' && !api.cardData(set[2], { descMax: 180 }).description.includes('pusterom'))
+  check('a row without metadata is searched on its title, not a crash', api.searchRows([{ id: 'z', title: 'Bare tittel' }], 'bare').length === 1)
+  check('the search does not change the rows it was given', api.searchRows(set, 'tillit') && set.length === 3)
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll checks passed.')

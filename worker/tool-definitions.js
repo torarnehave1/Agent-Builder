@@ -2776,6 +2776,22 @@ const TOOL_DEFINITIONS = [
     }
   },
   {
+    name: 'set_component_option',
+    description: "Change ONE setting of a served component on a live page and republish that page — e.g. turn on the search field of the graph portfolio on gruppesamtaler.enkelendring.no. A served component (graph-portfolio) is one piece of code for every site; what a page decides is the component's settings, and this sets one of them without touching anything else on the page. Give the host, the component, the option and the value. graph-portfolio options: search (on|off), filters (auto|on|off), sort (updated|title|nodes), columns (auto|1-6), gap (0-64), limit (0-500), lang (no|en), title (text). Allowed for a Superadmin, and for the FOUNDER of the World the host belongs to — a founder cannot edit or publish the page any other way. THE CHANGE GOES LIVE AT ONCE: say what will change and get a yes first, or call it with dryRun:true to see what would change. Refused, with nothing changed, when the option or value is not on the list, when the page has several of the component and no instance is given, or (for a founder) when the page has unpublished changes. If the republish cannot be verified the page's source is put back. A setting the component does not have yet (new behaviour) is a change to the component itself and is not done here.",
+    input_schema: {
+      type: 'object',
+      required: ['host', 'component', 'option', 'value'],
+      properties: {
+        host: { type: 'string', description: 'The live site the component is on, e.g. "gruppesamtaler.enkelendring.no". A full URL works too.' },
+        component: { type: 'string', description: 'The served component, e.g. "graph-portfolio".' },
+        option: { type: 'string', description: 'The setting, e.g. "search".' },
+        value: { type: 'string', description: 'The new value, e.g. "on".' },
+        instance: { type: 'number', description: 'Only when the page has several of the component: which one (1-based). The refusal lists them.' },
+        dryRun: { type: 'boolean', description: 'true: report what would change, change nothing.' }
+      }
+    }
+  },
+  {
     name: 'insert_component',
     description: "Put a Component Registry component on an html-node page in ONE deterministic call — the ONLY way to add an INLINE registry component (theme-picker / Theme Catalog, theme-toggle, site-footer, grid-builder, trash-zone, …). The SERVER reads the verified impl from the registry and splices it in: you never paste, retype or 'fix' component code, so it cannot arrive cut, rewritten or twice. Re-running it UPGRADES or REPAIRS the component on that page (it lives in one owned block that is replaced) and removes earlier copies of the same component. Default placement is just before </body> (right for floating/self-mounting widgets such as the theme-picker); pass target (e.g. 'nav', '#header', '[data-slot=\"aside\"]') to place it inside an element. The result lists suspectedLeftovers — scripts that look like earlier hand-written attempts at the same feature, with the nth remove_html_element uses — re-run with removeSuspected:true when they are. It also reports authBarMissing when a Superadmin/Admin-only component has no <vegvisr-auth> login bar on the page. For served (graph-js) components (contact-form, image-gallery, vegvisr-fulltext) use get_component instead. Superadmin only. Saved as a new version, not live until published.",
     input_schema: {

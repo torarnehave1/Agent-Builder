@@ -3719,6 +3719,41 @@ export default {
         })
       }
 
+      // POST /component/option — set one listed option of a served component on a live page and
+      // republish it (set_component_option, architect 2026-12-06).
+      //
+      // The door the MCP server on knowledge.vegvisr.org uses, like /publish/html-node above: the
+      // caller's own credential, one implementation. WHO may is decided by the executor from the
+      // signed-in user — a Superadmin, or the founder of the World the host belongs to — and WHAT
+      // may be set by component-options.js. userId comes from the credential, never from the body.
+      if (pathname === '/component/option' && request.method === 'POST') {
+        const callerAuth = await resolveCallerAuth(request, env)
+        if (!callerAuth.token) {
+          return new Response(JSON.stringify({ success: false, error: callerAuth.error }), { status: 401, headers: corsHeaders })
+        }
+        const body = await request.json().catch(() => ({}))
+        const authContext = await resolveAuthorizedCallerWithCredentials({ authToken: callerAuth.token }, env)
+        let result
+        try {
+          result = await executeTool('set_component_option', {
+            host: body.host,
+            component: body.component,
+            option: body.option,
+            value: body.value,
+            ...(body.instance !== undefined ? { instance: body.instance } : {}),
+            ...(body.dryRun === true ? { dryRun: true } : {}),
+            userId: callerAuth.userId || callerAuth.email,
+            authContext,
+          }, env, {})
+        } catch (e) {
+          result = { success: false, error: e.message || String(e) }
+        }
+        return new Response(JSON.stringify(result), {
+          status: result?.success === false ? 400 : 200,
+          headers: corsHeaders
+        })
+      }
+
       // VEmotion composition tools, for the MCP server (dev-worker) — 2026-10-19.
       //
       // Same shape as /publish/html-node: the caller's own credential, the executors untouched.

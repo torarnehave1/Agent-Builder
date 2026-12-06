@@ -16,6 +16,7 @@
 //        data-limit=""           (optional — show at most N cards)
 //        data-sort="updated"     (optional — "updated" | "title" | "nodes", default updated)
 //        data-filters="auto"     (optional — "auto" | "on" | "off"; auto = chips when >1 area)
+//        data-search="off"       (optional — "on" | "off" (default); a search field above the grid)
 //        data-include="published" (optional — "published" (default) | "public", see below)
 //        data-title=""           (optional — heading above the grid)
 //        data-lang="no"          (optional — "no" | "en", default no)
@@ -36,6 +37,14 @@
 //        data-include="all"                              (World-mode default: private graphs too)
 // The meta-area attribute still filters, here in the browser (the listing is one set).
 // Without data-world nothing changes: no token is read and nothing is sent but before.
+//
+// SEARCH (2026-12-06, first use: gruppesamtaler.enkelendring.no). data-search="on" puts one
+// text field above the grid. It narrows the cards already loaded, in the browser, on the
+// graph's TITLE and DESCRIPTION — the whole description, not the shortened one on the card.
+// Every word typed must occur; upper and lower case are alike. It sends nothing to any server
+// and it works together with the area chips: the chip picks the set, the field narrows it.
+// data-limit applies after the search, so a match that was cut off the grid can be found.
+// Off unless asked for: a page that does not set the attribute looks exactly as before.
 //
 // THE CARD KEEPS THE READER ON THIS SITE. data-open="modal" (the default) reads the
 // graph and renders it in a dialog on the page — the visitor never leaves the
@@ -134,6 +143,8 @@
       unlock: 'Åpne',
       wrongPassword: 'Feil passord. Prøv igjen.',
       noPassword: 'Skriv inn passordet.',
+      search: 'Søk i tittel og beskrivelse',
+      noMatch: 'Ingen treff.',
     },
     en: {
       empty: 'No published graphs here yet.',
@@ -162,6 +173,8 @@
       unlock: 'Open',
       wrongPassword: 'Wrong password. Try again.',
       noPassword: 'Enter the password.',
+      search: 'Search title and description',
+      noMatch: 'No matches.',
     },
   }
 
@@ -875,6 +888,11 @@
       '.vgp-chip:hover{opacity:1}',
       '.vgp-chip[aria-pressed="true"]{background:var(--v-primary,#2a9d8f);border-color:var(--v-primary,#2a9d8f);color:#fff;opacity:1}',
       '.vgp-chip-n{opacity:.65;margin-left:.35rem;font-variant-numeric:tabular-nums}',
+      // 16px: a smaller font makes iOS Safari zoom the page when the field is focused.
+      '.vgp-search{display:block;width:100%;max-width:28rem;box-sizing:border-box;margin:0 0 1rem;padding:.6rem .85rem;',
+      'font-family:inherit;font-size:16px;line-height:1.3;color:var(--v-text,inherit);background:var(--v-surface,transparent);',
+      'border:1px solid var(--v-border,rgba(127,127,127,.35));border-radius:10px}',
+      '.vgp-search:focus{outline:2px solid var(--v-primary,#2a9d8f);outline-offset:1px}',
       '.vgp-grid{display:grid;width:100%}',
       // A card is a <button> in modal mode, so the button UA styles have to be
       // undone: font, text alignment, padding and cursor are NOT inherited.
@@ -1206,10 +1224,10 @@
     return a
   }
 
-  function renderGrid (host, rows, opts, root) {
+  function renderGrid (host, rows, opts, root, emptyText) {
     host.textContent = ''
     if (!rows.length) {
-      message(host, opts.t.empty)
+      message(host, emptyText || opts.t.empty)
       return
     }
     var grid = document.createElement('div')
@@ -1219,7 +1237,23 @@
     host.appendChild(grid)
   }
 
-  function buildChips (root, host, all, areas, opts) {
+  // The rows whose title or description holds EVERY word of the query, in the order given.
+  // The description is the graph's whole one: the card shows a shortened copy, and a word
+  // past the cut must still find its graph. An empty query keeps everything.
+  function searchRows (rows, query) {
+    var words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean)
+    if (!words.length) return rows
+    return rows.filter(function (row) {
+      var md = (row && row.metadata) || {}
+      var hay = (String((row && row.title) || md.title || '') + '\n' + String(md.description || '')).toLowerCase()
+      for (var i = 0; i < words.length; i++) if (hay.indexOf(words[i]) === -1) return false
+      return true
+    })
+  }
+
+  // onPick, when given, receives the picked chip's rows instead of the grid being drawn
+  // here: with a search field on the page the grid is the chip's set narrowed by the query.
+  function buildChips (root, host, all, areas, opts, onPick) {
     var bar = document.createElement('div')
     bar.className = 'vgp-chips'
     var defs = [{ key: '', label: opts.t.all, rows: all }]
@@ -1243,7 +1277,8 @@
       b.appendChild(n)
       b.addEventListener('click', function () {
         buttons.forEach(function (o) { o.setAttribute('aria-pressed', o === b ? 'true' : 'false') })
-        renderGrid(host, limitRows(def.rows, opts.limit), opts, root)
+        if (onPick) onPick(def.rows)
+        else renderGrid(host, limitRows(def.rows, opts.limit), opts, root)
       })
       buttons.push(b)
       bar.appendChild(b)
@@ -2255,6 +2290,7 @@
     var sections = root.getAttribute('data-display') === 'sections'
     var matchAll = root.getAttribute('data-match') === 'all'
     var filterMode = (root.getAttribute('data-filters') || 'auto').trim().toLowerCase()
+    var searchOn = (root.getAttribute('data-search') || 'off').trim().toLowerCase() === 'on'
     var include = (root.getAttribute('data-include') || (world ? 'all' : 'published')).trim().toLowerCase()
     var open = (root.getAttribute('data-open') || 'modal').trim().toLowerCase()
     if (open !== 'page' && open !== 'self') open = 'modal'
@@ -2350,9 +2386,25 @@
           ' row(s) but none are published, so the grid is empty. Publish the graphs, or set data-include="public" to show drafts too.')
       }
       var showChips = filterMode === 'on' || (filterMode !== 'off' && areas.length > 1)
-      if (showChips) root.appendChild(buildChips(root, host, rows, areas, opts))
+      // What the grid shows is the picked chip's rows narrowed by the search words.
+      var picked = rows
+      var query = ''
+      var draw = function () {
+        renderGrid(host, limitRows(searchRows(picked, query), limit), opts, root, query.trim() ? t.noMatch : '')
+      }
+      if (showChips) root.appendChild(buildChips(root, host, rows, areas, opts, function (chipRows) { picked = chipRows; draw() }))
+      if (searchOn && rows.length) {
+        var field = document.createElement('input')
+        field.type = 'search'
+        field.className = 'vgp-search'
+        field.placeholder = t.search
+        field.setAttribute('aria-label', t.search)
+        field.setAttribute('autocomplete', 'off')
+        field.addEventListener('input', function () { query = field.value; draw() })
+        root.appendChild(field)
+      }
       root.appendChild(host)
-      renderGrid(host, limitRows(rows, limit), opts, root)
+      draw()
       openDeepLink(rows, opts, root)
     }).catch(function (err) {
       console.error('[graph-portfolio] load failed:', err)

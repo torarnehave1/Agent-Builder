@@ -28,6 +28,7 @@ import { runChatbotSubagent } from './chatbot-subagent.js'
 import { runChatSubagent } from './chat-subagent.js'
 import { DEFAULT_MODEL, MODELS } from './models.js'
 import { buildImageInput, imageBytesFrom, imageModelInput, sniffImageType } from './image-models.js'
+import { resolveComponentOption, describeComponentOptions, setMarkerAttribute } from './component-options.js'
 import { runBotSubagent } from './bot-subagent.js'
 import { runAgentBuilderSubagent } from './agent-builder-subagent.js'
 import { runVideoSubagent } from './video-subagent.js'
@@ -2716,6 +2717,135 @@ async function executeFindPublishedPage(input, env) {
   }
 }
 
+// ── set_component_option (architect 2026-12-06) ─────────────────────────────────────────────
+// A World's founder changes ONE listed setting of a served component on a page of their own World,
+// and the page is republished to the host it is already on. Everything about the page that is not
+// that one attribute stays Superadmin-only (edit_html_node, publish_html_node …).
+//
+// What keeps this narrow:
+//   - the setting must be in COMPONENT_OPTIONS (component-options.js) — that list is the permission;
+//   - the caller is a Superadmin, or the founder / account holder of the World the HOST belongs to
+//     (world_founders), resolved from the signed-in user, never from a tool argument;
+//   - the page is found from the host's own page store, and for a founder its graph must live in
+//     that same World;
+//   - a founder is refused when the page's source has changes saved after it was last published:
+//     publishing would put those live too, and they are not the founder's to publish;
+//   - if the republish does not verify, the page's source is put back, so source and site agree.
+async function worldOfHost(host, env) {
+  const parts = String(host || '').toLowerCase().split('.')
+  const candidates = []
+  for (let i = 0; i < parts.length - 1; i += 1) candidates.push(parts.slice(i).join('.'))
+  for (const domain of candidates) {
+    const row = await env.DB.prepare(
+      'SELECT domain, world_name, founder_email, account_holder_email FROM world_founders WHERE lower(domain) = ? ORDER BY created_at LIMIT 1'
+    ).bind(domain).first().catch(() => null)
+    if (row) return { ...row, domain: String(row.domain).toLowerCase() }
+  }
+  return null
+}
+
+async function executeSetComponentOption(input, env) {
+  const want = resolveComponentOption(input.component, input.option, input.value)
+  if (!want.ok) return { success: false, error: want.error, options: describeComponentOptions(String(input.component || '').trim().toLowerCase()) }
+
+  let host = String(input.host || input.url || '').trim().toLowerCase()
+  try { if (/^https?:\/\//.test(host)) host = new URL(host).hostname } catch { /* keep as typed */ }
+  host = host.replace(/\/.*$/, '').replace(/\.$/, '')
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) {
+    return { success: false, error: `host is required — the site the component is on, e.g. gruppesamtaler.enkelendring.no (got "${input.host || ''}").` }
+  }
+
+  // Who is asking — from the signed-in user.
+  const ac = input.authContext || {}
+  const callerId = input.userId || ac.userId || ac.profile?.user_id || null
+  const profile = callerId ? await resolveUserProfile(callerId, env) : null
+  const callerEmail = String(profile?.email || '').trim().toLowerCase()
+  const isSuperadmin = String(profile?.role || profile?.Role || '').trim().toLowerCase() === 'superadmin'
+  if (!callerEmail) return { success: false, error: 'No signed-in user on this request, so nothing was changed.' }
+
+  const world = await worldOfHost(host, env)
+  let founder = null
+  if (!isSuperadmin) {
+    if (!world) return { success: false, error: `${host} does not belong to a registered World, so only a Superadmin can change a component on it.` }
+    const owners = [world.founder_email, world.account_holder_email].map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
+    if (!owners.includes(callerEmail)) {
+      return { success: false, error: `Only the founder of ${world.domain} (or a Superadmin) can change a component on ${host}. You are signed in as ${callerEmail}.` }
+    }
+    founder = { email: callerEmail, userId: callerId, world: world.domain }
+  }
+
+  // Which page the host serves — asked of the store that serves it.
+  const page = await executeFindPublishedPage({ host }, env)
+  if (!page.success) return page
+  if (!page.published || !page.graphId || !page.nodeId) {
+    return { success: false, error: page.message || `${host} serves no page that a graph is known for.` }
+  }
+  const graphId = page.graphId
+  const nodeId = page.nodeId
+
+  const readRes = await env.KG_WORKER.fetch(`https://knowledge-graph-worker/getknowgraph?id=${encodeURIComponent(graphId)}`)
+  const graphData = await readRes.json().catch(() => ({}))
+  if (!readRes.ok) return { success: false, error: graphData.error || `Could not read the page's graph (${readRes.status}).` }
+  const graphWorld = String(readRes.headers.get('X-Graph-World') || graphData.world || '').trim().toLowerCase()
+  if (founder && graphWorld !== founder.world) {
+    return { success: false, error: `The page on ${host} is kept in ${graphWorld || 'the platform store'}, not in ${founder.world}, so it is not yours to change. A Superadmin can.` }
+  }
+  const node = (graphData.nodes || []).find((n) => n.id === nodeId)
+  if (!node) return { success: false, error: `${host} serves node "${nodeId}" of graph ${graphId}, but that node is no longer in the graph.` }
+  if (node.type !== 'html-node') return { success: false, error: `The page on ${host} is a ${node.type}, not an html-node.` }
+
+  const out = setMarkerAttribute(String(node.info || ''), want.marker, want.attr, want.value, input.instance)
+  if (!out.ok) return { success: false, error: out.error, instances: out.instances }
+  const base = {
+    host, siteUrl: `https://${host}/`, graphId, nodeId,
+    component: want.component, option: want.option, value: want.value, previous: out.previous,
+  }
+  if (!out.changed) {
+    return { success: true, changed: false, published: false, ...base, message: `${want.option} is already "${want.value}" on ${host}. Nothing was changed.` }
+  }
+
+  // Changes saved after the last publish would go live with this one.
+  const stamps = [node.updatedAt, node.metadata && node.metadata.updatedAt].map((t) => Date.parse(String(t || ''))).filter((n) => !Number.isNaN(n))
+  const lastEdit = stamps.length ? Math.max(...stamps) : null
+  const lastPublish = Date.parse(String(page.publishedAt || ''))
+  const unpublished = lastEdit !== null && !Number.isNaN(lastPublish) && lastEdit - lastPublish > 120_000
+  if (unpublished && founder) {
+    return {
+      success: false, ...base,
+      error: `The page on ${host} has changes saved after it was last published (saved ${new Date(lastEdit).toISOString()}, published ${page.publishedAt}). ` +
+        'Setting the option would publish those too, so nothing was changed. A Superadmin must publish or undo them first.',
+    }
+  }
+  if (input.dryRun === true) {
+    return { success: true, changed: false, published: false, dryRun: true, ...base, message: `Would set ${want.option} from "${out.previous === null ? '(not set)' : out.previous}" to "${want.value}" on ${host} and republish it. Nothing was changed.` }
+  }
+
+  await patchNodeWithVersionRetry(env, graphId, nodeId, { info: out.html })
+
+  const pub = await executePublishHtmlNode(
+    { graphId, nodeId, host, overwrite: true, userId: input.userId, authContext: input.authContext },
+    env,
+    founder ? { worldFounder: founder } : undefined,
+  )
+  if (!pub || pub.success === false || pub.verified !== true) {
+    let restored = false
+    try {
+      await patchNodeWithVersionRetry(env, graphId, nodeId, { info: String(node.info || '') })
+      restored = true
+    } catch (e) { /* reported below */ }
+    return {
+      success: false, ...base, changed: false, published: false, sourceRestored: restored,
+      error: `The option was NOT put live on ${host}: ${(pub && (pub.error || pub.message)) || 'the publish gave no answer'} ` +
+        (restored ? "The page's source was put back as it was." : "The page's source could NOT be put back — it now holds the new value while the site shows the old one; tell a Superadmin."),
+    }
+  }
+  return {
+    success: true, changed: true, published: true, verified: true, ...base,
+    ...(unpublished ? { alsoPublished: 'Changes saved to the page after its last publish went live with this one.' } : {}),
+    message: `${want.option} is now "${want.value}" on ${base.siteUrl} (was "${out.previous === null ? 'not set' : out.previous}"). Republished and verified live.`,
+  }
+}
+
 // Does `host` actually resolve to a worker? Only needed when the key was read over the service
 // binding (which bypasses DNS entirely and so says nothing about routing). 530/1016 or a thrown
 // fetch = not routed yet; a same-zone 522 loopback is a REAL routed host and counts as routed.
@@ -2728,9 +2858,18 @@ async function probeHostRoutes(host) {
   }
 }
 
-async function executePublishHtmlNode(input, env) {
-  const gate = await resolveSuperadminCaller(input, env, 'publish an html-node')
+// `internal` is NOT tool input: executeTool's dispatch never passes it, so nothing a model writes
+// can reach it. Its one use is set_component_option, which has already established that the caller
+// is the founder of the World this host belongs to and has changed one listed attribute — that
+// executor may republish the page to the host it is already on. Everything else stays Superadmin.
+async function executePublishHtmlNode(input, env, internal) {
+  const founder = internal && internal.worldFounder && internal.worldFounder.email ? internal.worldFounder : null
+  const gate = founder
+    ? { ok: true, email: founder.email, userId: founder.userId || null }
+    : await resolveSuperadminCaller(input, env, 'publish an html-node')
   if (!gate.ok) return { success: false, error: gate.error }
+  // A founder's republish can never name a new host or override the wrong-host guard.
+  if (founder) input = { ...input, force: false, proxy_url: undefined, gate: undefined, version_pill: undefined }
 
   const host = String(input.host || '').trim().toLowerCase()
   if (!host || !host.includes('.')) {
@@ -19679,6 +19818,8 @@ async function dispatchTool(toolName, toolInput, env, operationMap, onProgress) 
       return await executePublishHtmlNode(toolInput, env)
     case 'find_published_page':
       return await executeFindPublishedPage(toolInput, env)
+    case 'set_component_option':
+      return await executeSetComponentOption(toolInput, env)
     case 'replace_html_section':
       return await executeReplaceHtmlSection(toolInput, env)
     case 'set_contact_route':

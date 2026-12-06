@@ -313,6 +313,7 @@ export const SEQUENTIAL_TOOLS = new Set([
   'move_html_element', 'remove_html_element', 'apply_layout', 'fill_slot_with_component', 'bind_node_text',
   'apply_tabs', 'add_tab',
   'insert_component', 'setup_chat_workspace', 'create_world_member_page', 'translate_html_node',
+  'set_component_option',
   'restore_html_node_version', 'restore_graph_version', 'patch_node_metadata', 'remove_node',
   'create_html_from_template', 'save_component', 'save_layout',
   'create_app_table', 'insert_app_record', 'add_user_to_chat_group', 'send_group_message', 'create_chat_group',
