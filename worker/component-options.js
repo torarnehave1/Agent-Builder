@@ -20,14 +20,14 @@ export const COMPONENT_OPTIONS = {
   'graph-portfolio': {
     marker: 'data-vegvisr-portfolio',
     options: {
-      search: { attr: 'data-search', ...oneOf(['on', 'off']), about: 'A search field above the grid (title and description).' },
-      filters: { attr: 'data-filters', ...oneOf(['auto', 'on', 'off']), about: 'The meta-area chips above the grid.' },
-      sort: { attr: 'data-sort', ...oneOf(['updated', 'title', 'nodes']), about: 'The order of the cards.' },
-      columns: { attr: 'data-columns', kind: 'columns', about: '"auto" or a number of columns, 1–6.' },
-      gap: { attr: 'data-gap', ...whole(0, 64), about: 'Pixels between the cards.' },
-      limit: { attr: 'data-limit', ...whole(0, 500), about: 'Show at most this many cards; 0 shows all.' },
-      lang: { attr: 'data-lang', ...oneOf(['no', 'en']), about: "The language of the component's own words." },
-      title: { attr: 'data-title', kind: 'text', max: 120, about: 'A heading above the grid; empty removes it.' },
+      search: { attr: 'data-search', ...oneOf(['on', 'off']), default: 'off', about: 'A search field above the grid (title and description).' },
+      filters: { attr: 'data-filters', ...oneOf(['auto', 'on', 'off']), default: 'auto', about: 'The meta-area chips above the grid. auto shows them when the grid has more than one area.' },
+      sort: { attr: 'data-sort', ...oneOf(['updated', 'title', 'nodes']), default: 'updated', about: 'The order of the cards.' },
+      columns: { attr: 'data-columns', kind: 'columns', default: 'auto', about: '"auto" or a number of columns, 1–6.' },
+      gap: { attr: 'data-gap', ...whole(0, 64), default: '16', about: 'Pixels between the cards.' },
+      limit: { attr: 'data-limit', ...whole(0, 500), default: '0', about: 'Show at most this many cards; 0 shows all.' },
+      lang: { attr: 'data-lang', ...oneOf(['no', 'en']), default: 'no', about: "The language of the component's own words." },
+      title: { attr: 'data-title', kind: 'text', max: 120, default: '', about: 'A heading above the grid; empty removes it.' },
     },
   },
 }
@@ -38,6 +38,7 @@ export function describeComponentOptions(component) {
   if (!c) return []
   return Object.entries(c.options).map(([name, o]) => ({
     option: name,
+    default: o.default,
     allowed: o.kind === 'enum' ? o.values.join(' | ')
       : o.kind === 'int' ? `a whole number ${o.min}–${o.max}`
         : o.kind === 'columns' ? 'auto | 1–6'
@@ -117,6 +118,30 @@ function readAttr(tagText, attr) {
   const m = tagText.match(new RegExp(`\\s${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i'))
   if (m) return m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]
   return new RegExp(`\\s${attr}(?=\\s|/?>)`, 'i').test(tagText) ? '' : null
+}
+
+/**
+ * What the page says today: every component on the list that is on the page, each instance, and
+ * each option with the value in force. `set:false` means the attribute is absent and the
+ * component's own default applies. Reads only; the read half of set_component_option.
+ */
+export function readComponentOptions(html) {
+  const found = []
+  for (const [name, c] of Object.entries(COMPONENT_OPTIONS)) {
+    const tags = findMarkerTags(html, c.marker)
+    tags.forEach((t, i) => {
+      found.push({
+        component: name,
+        instance: i + 1,
+        instances: tags.length,
+        options: describeComponentOptions(name).map((d) => {
+          const raw = readAttr(t.text, c.options[d.option].attr)
+          return { option: d.option, value: raw === null ? d.default : raw.replace(/&amp;/g, '&'), set: raw !== null, default: d.default, allowed: d.allowed, about: d.about }
+        }),
+      })
+    })
+  }
+  return found
 }
 
 /**

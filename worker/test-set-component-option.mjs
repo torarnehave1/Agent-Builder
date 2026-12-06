@@ -31,7 +31,7 @@ for (const f of fs.readdirSync(dir)) if (f.endsWith('.js')) fs.copyFileSync(path
 fs.writeFileSync(path.join(tmp, 'package.json'), '{"type":"module"}')
 fs.symlinkSync(path.join(dir, 'node_modules'), path.join(tmp, 'node_modules'))
 const { executeTool } = await import(path.join(tmp, 'tool-executors.js'))
-const { COMPONENT_OPTIONS, resolveComponentOption, setMarkerAttribute } = await import(path.join(tmp, 'component-options.js'))
+const { COMPONENT_OPTIONS, resolveComponentOption, setMarkerAttribute, readComponentOptions } = await import(path.join(tmp, 'component-options.js'))
 
 let failures = 0
 const check = (name, cond, detail) => {
@@ -109,13 +109,31 @@ const PAGE = `<!DOCTYPE html>
   check('instance 2 changes only the second', second.ok && second.html === '<div data-vegvisr-portfolio="A"></div><section><div data-vegvisr-portfolio="B" data-search="on"/></section>', second.html)
 }
 
+// ── 2b. Reading what the page says ─────────────────────────────────────────────────────────
+{
+  const got = readComponentOptions(PAGE)
+  const o = Object.fromEntries((got[0]?.options || []).map((x) => [x.option, x]))
+  check('one component is found, the copies in a comment and a script are not', got.length === 1 && got[0].component === 'graph-portfolio' && got[0].instances === 1, JSON.stringify(got).slice(0, 200))
+  check('an option the page sets is reported as set', o.filters?.value === 'off' && o.filters.set === true && o.lang.value === 'no' && o.lang.set === true)
+  check("an option the page does not set shows the component's default", o.search?.value === 'off' && o.search.set === false && o.sort.value === 'updated' && o.sort.set === false && o.gap.value === '16')
+  check('every option carries its allowed values and what it does', got[0].options.every((x) => x.allowed && x.about) && got[0].options.length === Object.keys(COMPONENT_OPTIONS['graph-portfolio'].options).length)
+  check('only listed options are reported — not world, token or include', !JSON.stringify(got).includes('enkelendring.no') && !JSON.stringify(got).includes('localStorage'))
+  check('a page without the component reports none', readComponentOptions('<main><p>x</p></main>').length === 0)
+  const src = fs.readFileSync(path.join(dir, 'components', 'graph-portfolio.js'), 'utf8')
+  for (const [opt, x] of Object.entries(COMPONENT_OPTIONS['graph-portfolio'].options)) {
+    // The default named here must be the one the component falls back to: getAttribute('data-x') || '<default>'.
+    const m = src.match(new RegExp(`getAttribute\\('${x.attr}'\\) \\|\\| '([^']*)'`))
+    check(`graph-portfolio.${opt}: the default named here is the component's own`, m ? m[1] === x.default : (x.default === '' || x.default === 'no'), m ? `${m[1]} vs ${x.default}` : 'no fallback found in source')
+  }
+}
+
 // ── 3–6. The executor ──────────────────────────────────────────────────────────────────────
 const GRAPH = 'fcfcf97c-11a8-471a-9489-dab8dd18aee0'
 const NODE = 'html-gruppesamtaler-portfolio'
 const HOST = 'gruppesamtaler.enkelendring.no'
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 
-function makeEnv({ graphWorld = 'enkelendring.no', editedAfterPublish = false, publishFails = false } = {}) {
+function makeEnv({ graphWorld = 'enkelendring.no', editedAfterPublish = false, publishFails = false, kgRefuses = false } = {}) {
   const db = new DatabaseSync(':memory:')
   db.exec(`
     CREATE TABLE config (user_id TEXT, email TEXT, Role TEXT, bio TEXT, profileimage TEXT, phone TEXT, phone_verified_at TEXT, data TEXT, group_tags TEXT);
@@ -146,6 +164,7 @@ function makeEnv({ graphWorld = 'enkelendring.no', editedAfterPublish = false, p
       const req = input instanceof Request ? input : new Request(input, init)
       const u = new URL(req.url)
       acting.push(req.headers.get('x-acting-user-email'))
+      if (u.pathname === '/getknowgraph' && kgRefuses) return json({ error: 'Forbidden' }, 403)
       if (u.pathname === '/getknowgraph') return json(JSON.parse(JSON.stringify(graph)), 200, graphWorld ? { 'X-Graph-World': graphWorld } : {})
       if (u.pathname === '/recordPublishedSite') return json({ success: true })
       if (u.pathname === '/patchNode') {
@@ -199,6 +218,28 @@ const SET = { host: HOST, component: 'graph-portfolio', option: 'search', value:
   check('a founder gate written into the tool input opens nothing', smuggled.success === false && publishes.length === 1, JSON.stringify(smuggled))
   const edit = await executeTool('edit_html_node', { graphId: GRAPH, nodeId: NODE, old_string: 'data-include="all"', new_string: 'data-include="public"', userId: 'heine-uuid' }, env, {})
   check('edit_html_node is still Superadmin-only for that founder', edit.success === false && /Superadmin role required/.test(edit.error), JSON.stringify(edit))
+}
+
+// Reading: the founder, a member, an outsider.
+{
+  const { env, graph, publishes } = makeEnv()
+  const r = await executeTool('get_component_options', { host: `https://${HOST}/`, userId: 'heine-uuid' }, env, {})
+  const o = Object.fromEntries((r.components?.[0]?.options || []).map((x) => [x.option, x.value]))
+  check('founder: reads the options and their values', r.success === true && r.components.length === 1 && o.search === 'off' && o.filters === 'off' && r.world === 'enkelendring.no', JSON.stringify(r).slice(0, 400))
+  check('founder: is told he can change them, and with what', r.canChange === true && /founder of enkelendring\.no/.test(r.canChangeWhy) && r.changeWith === 'set_component_option')
+  check('reading changes nothing', graph.nodes[0].info === PAGE && publishes.length === 0 && graph.metadata.version === 5)
+  const m = await executeTool('get_component_options', { host: HOST, userId: 'member-uuid' }, env, {})
+  check('a member who can read the page sees the options but cannot change them', m.success === true && m.canChange === false && /Only the founder of enkelendring\.no/.test(m.canChangeWhy), JSON.stringify(m).slice(0, 300))
+  await executeTool('set_component_option', { ...SET, userId: 'heine-uuid' }, env, {})
+  const after = await executeTool('get_component_options', { host: HOST, userId: 'heine-uuid' }, env, {})
+  check('after a change the read shows the new value', after.components[0].options.find((x) => x.option === 'search').value === 'on' && after.components[0].options.find((x) => x.option === 'search').set === true)
+  const none = await executeTool('get_component_options', { host: HOST }, env, {})
+  check('nobody signed in: refused', none.success === false && /No signed-in user/.test(none.error))
+}
+{
+  const { env } = makeEnv({ kgRefuses: true })
+  const r = await executeTool('get_component_options', { host: HOST, userId: 'stine-uuid' }, env, {})
+  check('a page the caller cannot read is refused, and its graph is not named', r.success === false && /not one you can read/.test(r.error) && !JSON.stringify(r).includes(GRAPH) && !JSON.stringify(r).includes(NODE), JSON.stringify(r))
 }
 
 // Dry run.

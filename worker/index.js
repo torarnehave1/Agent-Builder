@@ -3726,6 +3726,22 @@ export default {
       // caller's own credential, one implementation. WHO may is decided by the executor from the
       // signed-in user — a Superadmin, or the founder of the World the host belongs to — and WHAT
       // may be set by component-options.js. userId comes from the credential, never from the body.
+      // POST /component/options — the read half: what is on the page and what it is set to.
+      if (pathname === '/component/options' && request.method === 'POST') {
+        const callerAuth = await resolveCallerAuth(request, env)
+        if (!callerAuth.token) {
+          return new Response(JSON.stringify({ success: false, error: callerAuth.error }), { status: 401, headers: corsHeaders })
+        }
+        const body = await request.json().catch(() => ({}))
+        let result
+        try {
+          result = await executeTool('get_component_options', { host: body.host, userId: callerAuth.userId || callerAuth.email }, env, {})
+        } catch (e) {
+          result = { success: false, error: e.message || String(e) }
+        }
+        return new Response(JSON.stringify(result), { status: result?.success === false ? 400 : 200, headers: corsHeaders })
+      }
+
       if (pathname === '/component/option' && request.method === 'POST') {
         const callerAuth = await resolveCallerAuth(request, env)
         if (!callerAuth.token) {

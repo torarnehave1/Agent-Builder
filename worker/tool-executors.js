@@ -28,7 +28,7 @@ import { runChatbotSubagent } from './chatbot-subagent.js'
 import { runChatSubagent } from './chat-subagent.js'
 import { DEFAULT_MODEL, MODELS } from './models.js'
 import { buildImageInput, imageBytesFrom, imageModelInput, sniffImageType } from './image-models.js'
-import { resolveComponentOption, describeComponentOptions, setMarkerAttribute } from './component-options.js'
+import { resolveComponentOption, describeComponentOptions, setMarkerAttribute, readComponentOptions } from './component-options.js'
 import { runBotSubagent } from './bot-subagent.js'
 import { runAgentBuilderSubagent } from './agent-builder-subagent.js'
 import { runVideoSubagent } from './video-subagent.js'
@@ -2742,6 +2742,61 @@ async function worldOfHost(host, env) {
     if (row) return { ...row, domain: String(row.domain).toLowerCase() }
   }
   return null
+}
+
+// get_component_options — the read half (architect 2026-12-06: "how does Heine know?").
+// Which listed components are on the page a host serves, and what each option is set to now.
+// Who may read is who may read the page's graph: the KG worker decides that for the signed-in
+// user (Superadmin, the World's founder, its members). Nothing is said about a page the caller
+// cannot read — not even which graph it comes from. canChange says whether THIS person could
+// change an option with set_component_option, and why not when they could not.
+async function executeGetComponentOptions(input, env) {
+  let host = String(input.host || input.url || '').trim().toLowerCase()
+  try { if (/^https?:\/\//.test(host)) host = new URL(host).hostname } catch { /* keep as typed */ }
+  host = host.replace(/\/.*$/, '').replace(/\.$/, '')
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) {
+    return { success: false, error: `host is required — the site to look at, e.g. gruppesamtaler.enkelendring.no (got "${input.host || ''}").` }
+  }
+  const ac = input.authContext || {}
+  const callerId = input.userId || ac.userId || ac.profile?.user_id || null
+  const profile = callerId ? await resolveUserProfile(callerId, env) : null
+  const callerEmail = String(profile?.email || '').trim().toLowerCase()
+  const isSuperadmin = String(profile?.role || profile?.Role || '').trim().toLowerCase() === 'superadmin'
+  if (!callerEmail) return { success: false, error: 'No signed-in user on this request.' }
+
+  const page = await executeFindPublishedPage({ host }, env)
+  if (!page.success) return page
+  if (!page.published || !page.graphId || !page.nodeId) {
+    return { success: false, error: `${host} serves no page that a graph is known for, so there is nothing to read.` }
+  }
+  const readRes = await env.KG_WORKER.fetch(`https://knowledge-graph-worker/getknowgraph?id=${encodeURIComponent(page.graphId)}`)
+  const graphData = await readRes.json().catch(() => ({}))
+  const node = readRes.ok ? (graphData.nodes || []).find((n) => n.id === page.nodeId) : null
+  if (!readRes.ok || !node) {
+    return { success: false, error: `You are signed in as ${callerEmail}, and the page on ${host} is not one you can read.` }
+  }
+
+  const world = await worldOfHost(host, env)
+  const owners = world ? [world.founder_email, world.account_holder_email].map((e) => String(e || '').trim().toLowerCase()).filter(Boolean) : []
+  const isFounder = owners.includes(callerEmail)
+  const canChange = isSuperadmin || isFounder
+  const components = node.type === 'html-node' ? readComponentOptions(String(node.info || '')) : []
+  return {
+    success: true,
+    host,
+    siteUrl: `https://${host}/`,
+    world: world ? world.domain : null,
+    publishedAt: page.publishedAt || null,
+    components,
+    canChange,
+    canChangeWhy: canChange
+      ? (isSuperadmin ? 'You are a Superadmin.' : `You are the founder of ${world.domain}.`)
+      : (world ? `Only the founder of ${world.domain} (or a Superadmin) can change these.` : `${host} is not in a World, so only a Superadmin can change these.`),
+    changeWith: 'set_component_option',
+    message: components.length
+      ? `${host} has ${components.length} component${components.length === 1 ? '' : 's'} with settings: ${components.map((c) => `${c.component}${c.instances > 1 ? ` #${c.instance}` : ''} (${c.options.map((o) => `${o.option}=${o.value === '' ? '""' : o.value}`).join(', ')})`).join('; ')}.`
+      : `The page on ${host} has no component whose settings can be changed this way.`,
+  }
 }
 
 async function executeSetComponentOption(input, env) {
@@ -19820,6 +19875,8 @@ async function dispatchTool(toolName, toolInput, env, operationMap, onProgress) 
       return await executeFindPublishedPage(toolInput, env)
     case 'set_component_option':
       return await executeSetComponentOption(toolInput, env)
+    case 'get_component_options':
+      return await executeGetComponentOptions(toolInput, env)
     case 'replace_html_section':
       return await executeReplaceHtmlSection(toolInput, env)
     case 'set_contact_route':

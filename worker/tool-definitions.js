@@ -2776,6 +2776,17 @@ const TOOL_DEFINITIONS = [
     }
   },
   {
+    name: 'get_component_options',
+    description: "Which components with changeable settings are on a live page, and what each setting is NOW — e.g. on gruppesamtaler.enkelendring.no: graph-portfolio with search=off, filters=on, sort=updated. For each option: the value in force, whether the page sets it or the component's default applies, the allowed values, and what it does. USE THIS for 'what can I change on my page?', 'is search on?', and BEFORE set_component_option, so you propose a change from what is there. canChange says whether the signed-in person may change them (the World's founder or a Superadmin). Read-only; it changes nothing. A page the person cannot read is refused.",
+    input_schema: {
+      type: 'object',
+      required: ['host'],
+      properties: {
+        host: { type: 'string', description: 'The live site, e.g. "gruppesamtaler.enkelendring.no". A full URL works too.' }
+      }
+    }
+  },
+  {
     name: 'set_component_option',
     description: "Change ONE setting of a served component on a live page and republish that page — e.g. turn on the search field of the graph portfolio on gruppesamtaler.enkelendring.no. A served component (graph-portfolio) is one piece of code for every site; what a page decides is the component's settings, and this sets one of them without touching anything else on the page. Give the host, the component, the option and the value. graph-portfolio options: search (on|off), filters (auto|on|off), sort (updated|title|nodes), columns (auto|1-6), gap (0-64), limit (0-500), lang (no|en), title (text). Allowed for a Superadmin, and for the FOUNDER of the World the host belongs to — a founder cannot edit or publish the page any other way. THE CHANGE GOES LIVE AT ONCE: say what will change and get a yes first, or call it with dryRun:true to see what would change. Refused, with nothing changed, when the option or value is not on the list, when the page has several of the component and no instance is given, or (for a founder) when the page has unpublished changes. If the republish cannot be verified the page's source is put back. A setting the component does not have yet (new behaviour) is a change to the component itself and is not done here.",
     input_schema: {
