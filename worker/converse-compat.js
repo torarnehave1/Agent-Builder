@@ -33,6 +33,14 @@ function parseRpc(text) {
   const body = t.startsWith('{') ? t : t.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5)).join('')
   return JSON.parse(body)
 }
+// How long one MCP request may take. Transcribing a long recording runs for minutes (207 s for a
+// 74-minute group conversation on Cloudflare Whisper, 2026-12-06), so that one tool gets five
+// minutes; everything else keeps one (architect 2026-12-06, option A).
+export const MCP_TIMEOUT_MS = 60_000
+export const SLOW_TOOL_TIMEOUT_MS = { transcribe_contact_recording: 5 * 60_000 }
+export function mcpTimeoutFor(method, params) {
+  return method === 'tools/call' && Object.hasOwn(SLOW_TOOL_TIMEOUT_MS, String(params?.name)) ? SLOW_TOOL_TIMEOUT_MS[params.name] : MCP_TIMEOUT_MS
+}
 // Through the KG_WORKER binding: a plain fetch to the same zone is answered 522.
 export async function mcp(env, token, method, params) {
   const fetcher = env.KG_WORKER?.fetch ? env.KG_WORKER.fetch.bind(env.KG_WORKER) : fetch
@@ -40,7 +48,7 @@ export async function mcp(env, token, method, params) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: params || {} }),
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(mcpTimeoutFor(method, params)),
   })
   const text = await res.text()
   if (!res.ok) throw new Error(`MCP ${method} failed (${res.status}): ${text.slice(0, 300)}`)
