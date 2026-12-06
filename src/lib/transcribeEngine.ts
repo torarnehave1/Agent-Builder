@@ -11,15 +11,17 @@ export const TRANSCRIBE_ENGINES: { id: TranscribeEngine; name: string; badge: st
   { id: 'cloudflare', name: 'Cloudflare Whisper large-v3-turbo', badge: 'Workers AI', description: 'Runs on Cloudflare, paid by the platform; no OpenAI key. A recording gets a timestamp about every minute.' },
 ];
 
+// gpt-transcribe until the person picks another (architect 2026-12-06).
+const DEFAULT_ENGINE: TranscribeEngine = 'gpt-transcribe';
 const KEY = 'agent_builder_transcribe_engine';
 const AGENT_API = 'https://agent.vegvisr.org';
 
 export function getStoredTranscribeEngine(): TranscribeEngine {
   try {
     const s = localStorage.getItem(KEY) || '';
-    return TRANSCRIBE_ENGINES.some((e) => e.id === s) ? (s as TranscribeEngine) : 'openai';
+    return TRANSCRIBE_ENGINES.some((e) => e.id === s) ? (s as TranscribeEngine) : DEFAULT_ENGINE;
   } catch {
-    return 'openai';
+    return DEFAULT_ENGINE;
   }
 }
 
