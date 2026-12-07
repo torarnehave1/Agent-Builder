@@ -10739,6 +10739,95 @@ async function fetchAllPortfolioRecordingsLegacy(env, email) {
   return all
 }
 
+// System-owner fallback (2026-12-07): a system owner (listed in `system_owners`, NOT every
+// Superadmin — the same rule as world-contacts.js and world-reports.js) may access a World
+// owner's audio-portfolio recording, e.g. when running a World's flow. When graphId is given,
+// that graph's creator and World founder/account-holder are checked first so a World flow
+// resolves in one lookup; otherwise distinct emails in `world_founders` are checked in small
+// parallel batches.
+async function isSystemOwnerEmail(env, email) {
+  const me = String(email || '').trim().toLowerCase()
+  if (!me || !env?.DB?.prepare) return false
+  try {
+    const row = await env.DB.prepare('SELECT 1 AS ok FROM system_owners WHERE LOWER(email) = ? LIMIT 1').bind(me).first()
+    return row?.ok === 1
+  } catch {
+    return false
+  }
+}
+
+async function findWorldOwnerPortfolioRecording(env, callerEmail, recordingId, { graphId } = {}) {
+  if (!(await isSystemOwnerEmail(env, callerEmail))) return null
+  const me = String(callerEmail || '').trim().toLowerCase()
+  const tried = new Set(me ? [me] : [])
+  const normEmail = (v) => {
+    const s = String(v || '').trim().toLowerCase()
+    return s && s.includes('@') ? s : null
+  }
+  const checkEmails = async (emails) => {
+    const fresh = []
+    for (const raw of emails) {
+      const e = normEmail(raw)
+      if (e && !tried.has(e)) { tried.add(e); fresh.push(e) }
+    }
+    for (let i = 0; i < fresh.length; i += 5) {
+      const batch = fresh.slice(i, i + 5)
+      const results = await Promise.all(
+        batch.map(async (ownerEmail) => {
+          const list = await fetchAllPortfolioRecordings(env, ownerEmail).catch(() => [])
+          const hit = list.find(r => r.recordingId === recordingId)
+          return hit?.r2Url ? { hit, ownerEmail } : null
+        })
+      )
+      const found = results.find(Boolean)
+      if (found) return found
+    }
+    return null
+  }
+
+  // 1. Target graph's creator and its World's founder/account-holder first.
+  const gid = typeof graphId === 'string' && graphId.trim() ? graphId.trim() : null
+  if (gid && env?.KG_WORKER?.fetch) {
+    try {
+      const res = await env.KG_WORKER.fetch(`https://knowledge-graph-worker/getknowgraph?id=${encodeURIComponent(gid)}`, {
+        headers: { 'x-user-role': 'Superadmin' },
+      })
+      if (res.ok) {
+        const g = await res.json().catch(() => null)
+        const priority = []
+        const createdBy = normEmail(g?.metadata?.createdBy || g?.createdBy)
+        if (createdBy) priority.push(createdBy)
+        const worldDomain = String(g?.world || g?.metadata?.world || '').trim().toLowerCase()
+        if (worldDomain && env?.DB?.prepare) {
+          const wf = await env.DB.prepare('SELECT founder_email, account_holder_email FROM world_founders WHERE LOWER(domain) = ?')
+            .bind(worldDomain).all().catch(() => null)
+          for (const row of wf?.results || []) {
+            if (row?.founder_email) priority.push(row.founder_email)
+            if (row?.account_holder_email) priority.push(row.account_holder_email)
+          }
+        }
+        const hit = await checkEmails(priority)
+        if (hit) return hit
+      }
+    } catch { /* fall through to world_founders */ }
+  }
+
+  // 2. Otherwise search distinct World founders / account holders registered in world_founders.
+  if (env?.DB?.prepare) {
+    try {
+      const rows = await env.DB.prepare('SELECT founder_email, account_holder_email FROM world_founders').all()
+      const allOwners = []
+      for (const row of rows?.results || []) {
+        if (row?.founder_email) allOwners.push(row.founder_email)
+        if (row?.account_holder_email) allOwners.push(row.account_holder_email)
+      }
+      const hit = await checkEmails(allOwners)
+      if (hit) return hit
+    } catch { /* ignore */ }
+  }
+  return null
+}
+
 async function executeListRecordings(input, env) {
   const { limit = 20, query } = input
   // Resolve UUID to email — audio-portfolio-worker expects email
@@ -11777,7 +11866,11 @@ async function executeTranscribeAudio(input, env) {
 
   // 1. Resolve audio URL from portfolio if recordingId provided (KV-indexed recordings)
   if (recordingId && userEmail && !resolvedUrl) {
-    const recording = (await fetchAllPortfolioRecordings(env, userEmail)).find(r => r.recordingId === recordingId)
+    let recording = (await fetchAllPortfolioRecordings(env, userEmail)).find(r => r.recordingId === recordingId)
+    if (!recording) {
+      const worldHit = await findWorldOwnerPortfolioRecording(env, userEmail, recordingId, { graphId: input.graphId })
+      if (worldHit?.hit) recording = worldHit.hit
+    }
     if (recording) {
       resolvedUrl = recording.r2Url
       if (!resolvedUrl) throw new Error(`Recording "${recordingId}" has no audio URL`)
@@ -13028,6 +13121,9 @@ async function executeTranscribeContactRecording(input, env) {
       const logs = logsTableId ? await fetchContactLogRecordings(env, logsTableId).catch(() => []) : []
       row = logs.find(l => l.recording_url === hit.r2Url) || null
       if (!row) portfolioOnly = hit
+    } else if (profile?.email) {
+      const worldHit = await findWorldOwnerPortfolioRecording(env, profile.email, raw, { graphId: input.graphId })
+      if (worldHit?.hit?.r2Url) portfolioOnly = worldHit.hit
     }
   }
   if (!row && !portfolioOnly) throw new Error(`No recording with id ${raw} — neither on a ContactHub interaction nor in the audio portfolio`)

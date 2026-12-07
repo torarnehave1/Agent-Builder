@@ -171,6 +171,97 @@ function world({ hasContactHub = true, audioBytes = 2000, contentLength } = {}) 
   }
 }
 
+// 7. System owner accessing a World owner's audio-portfolio recording (2026-12-07):
+//    listed in `system_owners` (NOT every Superadmin) -> may transcribe a World founder's
+//    recording, checking the target graph's creator/World first and then `world_founders`.
+{
+  const FOUNDER_EMAIL = 'founder@enkelendring.example'
+  const OTHER_FOUNDER = 'other@sodesign.example'
+  const FOUNDER_URL = 'https://opptak.enkelendring.example/audio/2026-11-26.m4a'
+  const FOUNDER_REC = { recordingId: 'rec_world_1', displayName: '2026-11-26 Tor Arne', fileName: '2026-11-26.m4a', r2Url: FOUNDER_URL, createdAt: '2026-12-04T22:24:43.000Z', tags: [] }
+
+  function systemOwnerWorld({ callerEmail = EMAIL, callerRole = 'Superadmin', isSystemOwner = true } = {}) {
+    const base = world()
+    const portfolioLookups = []
+    base.env.DB = {
+      prepare: (sql) => ({
+        bind: (...args) => ({
+          first: async () => {
+            if (/FROM\s+system_owners/i.test(sql)) return isSystemOwner && String(args[0] || '').toLowerCase() === callerEmail.toLowerCase() ? { ok: 1 } : null
+            return { email: callerEmail, user_id: USER_ID, role: callerRole, Role: callerRole }
+          },
+          all: async () => {
+            if (/FROM\s+world_founders/i.test(sql)) return { results: [{ founder_email: FOUNDER_EMAIL, account_holder_email: FOUNDER_EMAIL }] }
+            return { results: [] }
+          },
+        }),
+        all: async () => {
+          if (/FROM\s+world_founders/i.test(sql)) {
+            return {
+              results: [
+                { founder_email: OTHER_FOUNDER, account_holder_email: OTHER_FOUNDER },
+                { founder_email: FOUNDER_EMAIL, account_holder_email: FOUNDER_EMAIL },
+              ],
+            }
+          }
+          return { results: [] }
+        },
+      }),
+    }
+    base.env.AUDIO_PORTFOLIO = {
+      fetch: async (url) => {
+        const p = new URL(url).searchParams
+        const who = String(p.get('ownerEmail') || p.get('userEmail') || '').toLowerCase()
+        portfolioLookups.push(who)
+        const list = who === FOUNDER_EMAIL ? [FOUNDER_REC] : who === callerEmail.toLowerCase() ? PORTFOLIO : []
+        return { ok: true, status: 200, json: async () => ({ recordings: list, total: list.length, offset: 0, nextOffset: list.length, hasMore: false }), text: async () => '', headers: new Map() }
+      },
+    }
+    const origKg = base.env.KG_WORKER.fetch
+    base.env.KG_WORKER = {
+      fetch: async (url, init) => {
+        if (String(url).includes('/getknowgraph?id=world-graph-1')) {
+          return { ok: true, status: 200, json: async () => ({ id: 'world-graph-1', world: 'enkelendring.example', metadata: { createdBy: FOUNDER_EMAIL } }), text: async () => '', headers: new Map() }
+        }
+        return origKg(url, init)
+      },
+    }
+    return { ...base, portfolioLookups }
+  }
+
+  // 7a. System owner + graphId: resolves from graph.metadata.createdBy on first lookup.
+  {
+    const { env, seen, portfolioLookups } = systemOwnerWorld({ isSystemOwner: true })
+    const r = await executeTool('transcribe_contact_recording', { userId: USER_ID, recordingId: 'rec_world_1', graphId: 'world-graph-1' }, env)
+    check('system owner + graphId: World founder recording transcribed', r.success === true && r.source === 'audio-portfolio' && seen.downloads[0] === FOUNDER_URL && seen.nodes[0]?.graphId === 'world-graph-1', JSON.stringify(r).slice(0, 200))
+    check('system owner + graphId: checked graph creator directly without scanning unrelated founders', portfolioLookups.includes(FOUNDER_EMAIL) && !portfolioLookups.includes(OTHER_FOUNDER), portfolioLookups.join(','))
+    check('system owner + graphId: no ContactHub note written in caller book', seen.noteUpdates.length === 0 && r.notesUpdated === false)
+  }
+
+  // 7b. System owner without graphId: falls back to world_founders.
+  {
+    const { env, seen } = systemOwnerWorld({ isSystemOwner: true })
+    const r = await executeTool('transcribe_contact_recording', { userId: USER_ID, recordingId: 'rec_world_1' }, env)
+    check('system owner without graphId: resolved via world_founders', r.success === true && seen.downloads[0] === FOUNDER_URL && seen.graphs.length === 1, JSON.stringify(r).slice(0, 200))
+  }
+
+  // 7c. Non-system-owner Superadmin (e.g. founder of another World): still refused, never reads founder portfolio.
+  {
+    const { env, seen, portfolioLookups } = systemOwnerWorld({ callerRole: 'Superadmin', isSystemOwner: false })
+    let msg = ''
+    try { await executeTool('transcribe_contact_recording', { userId: USER_ID, recordingId: 'rec_world_1', graphId: 'world-graph-1' }, env) } catch (e) { msg = e.message }
+    check('non-system-owner Superadmin: refused and never reads World founder portfolio', /No recording with id rec_world_1/.test(msg) && !portfolioLookups.includes(FOUNDER_EMAIL) && seen.downloads.length === 0, JSON.stringify({ msg, portfolioLookups }))
+  }
+
+  // 7d. Regular user: still refused, never reads founder portfolio.
+  {
+    const { env, seen, portfolioLookups } = systemOwnerWorld({ callerRole: 'User', isSystemOwner: false })
+    let msg = ''
+    try { await executeTool('transcribe_contact_recording', { userId: USER_ID, recordingId: 'rec_world_1', graphId: 'world-graph-1' }, env) } catch (e) { msg = e.message }
+    check('regular user: refused and never reads World founder portfolio', /No recording with id rec_world_1/.test(msg) && !portfolioLookups.includes(FOUNDER_EMAIL) && seen.downloads.length === 0, JSON.stringify({ msg, portfolioLookups }))
+  }
+}
+
 fs.unlinkSync(path.join(tmp, 'node_modules'))
 fs.rmSync(tmp, { recursive: true, force: true })
 if (failures) { console.error(`\n${failures} failure(s)`); process.exit(1) }
