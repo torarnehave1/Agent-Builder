@@ -3,11 +3,12 @@
 // browser here and to transcribe_contact_recording when the agent calls it: the pick is sent with
 // the chat request and agent-worker puts it in the tool call itself.
 // Three real models; whisper-1 is picked until the person picks another (architect 2026-12-06, option B).
-export type TranscribeEngine = 'openai' | 'gpt-transcribe' | 'cloudflare';
+export type TranscribeEngine = 'openai' | 'gpt-transcribe' | 'azure-eu-transcribe' | 'cloudflare';
 
 export const TRANSCRIBE_ENGINES: { id: TranscribeEngine; name: string; badge: string; description: string }[] = [
   { id: 'openai', name: 'OpenAI whisper-1', badge: 'OpenAI', description: 'Your own OpenAI key. One timestamp per part. OpenAI shuts this model down 26 Feb 2027.' },
   { id: 'gpt-transcribe', name: 'OpenAI gpt-transcribe', badge: 'OpenAI', description: 'The successor to whisper-1. Your own OpenAI key. One timestamp per part.' },
+  { id: 'azure-eu-transcribe', name: 'Azure EU gpt-4o-transcribe', badge: 'Azure EU', description: 'Sweden Central (EUR Data Zone). Keeps audio and transcription strictly inside EU/EEA.' },
   { id: 'cloudflare', name: 'Cloudflare Whisper large-v3-turbo', badge: 'Workers AI', description: 'Runs on Cloudflare, paid by the platform; no OpenAI key. A recording gets a timestamp about every minute.' },
 ];
 
@@ -31,8 +32,9 @@ export function storeTranscribeEngine(id: TranscribeEngine) {
   } catch { /* ignore */ }
 }
 
-/** The model name openai-worker /audio is given for the two OpenAI picks. */
-export const openAiModelFor = (e: TranscribeEngine) => (e === 'gpt-transcribe' ? 'gpt-transcribe' : 'whisper-1');
+/** The model name openai-worker /audio is given for the OpenAI / Azure EU picks. */
+export const openAiModelFor = (e: TranscribeEngine) =>
+  e === 'azure-eu-transcribe' ? 'azure-eu-transcribe' : e === 'gpt-transcribe' ? 'gpt-transcribe' : 'whisper-1';
 
 // Cloudflare Whisper takes the audio inside the request as text, so a piece is made small first:
 // mono, 16 kHz (what the model hears anyway). Two minutes is about 4 MB.

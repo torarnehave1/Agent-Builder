@@ -157,6 +157,7 @@ async function whisper(env, blob, fileName, language, keyOpts = {}, model = 'whi
 export const ENGINES = {
   openai: { model: 'whisper-1', label: 'OpenAI whisper-1' },
   'gpt-transcribe': { model: 'gpt-transcribe', label: 'OpenAI gpt-transcribe' },
+  'azure-eu-transcribe': { model: 'azure-eu-transcribe', label: 'Azure EU gpt-4o-transcribe' },
   cloudflare: { model: '@cf/openai/whisper-large-v3-turbo', label: 'Cloudflare Whisper large-v3-turbo' },
 }
 export const isEngine = (name) => typeof name === 'string' && Object.prototype.hasOwnProperty.call(ENGINES, name)
