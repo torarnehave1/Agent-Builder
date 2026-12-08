@@ -19,7 +19,7 @@ export const DROPBOX_TO_PORTFOLIO = {
     'Find the file first with the Dropbox search or list_folder tools, then pass its file id (id:…) or its path. ' +
     `Audio only: ${AUDIO_EXT.map((e) => '.' + e).join(', ')}, up to 400 MB. Dropbox is only read; nothing there changes. ` +
     'Each call adds a new recording, so check list_recordings first if it may be there already. ' +
-    'Returns the recordingId, which transcribe_contact_recording takes to get the text.',
+    'Returns the recordingId, which transcribe_contact_recording takes to get the text. When adding an "audio" node for this recording to a graph, include the recordingId (rec_…) in the node info and metadata.recordingId.',
   input_schema: {
     type: 'object',
     properties: {
