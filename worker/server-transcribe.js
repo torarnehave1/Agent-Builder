@@ -15,6 +15,8 @@ import { splitAudio, planMp4FromMoov } from './audio-split.js'
 
 export const WHISPER_MAX_BYTES = 24 * 1024 * 1024
 export const CHUNK_BYTES = 8 * 1024 * 1024
+// gpt-4o-transcribe stays sharp and avoids repetition/skips on ~4–5 min pieces (~3 MB M4A).
+export const AZURE_EU_CHUNK_BYTES = 3 * 1024 * 1024
 const CONCURRENCY = 4
 
 const ID_EBML = 0x1a45dfa3
@@ -215,24 +217,31 @@ export function segmentParagraphs(segments, pieceStartMs, everyMs = 60_000) {
  * transcription; about one a minute with engine 'cloudflare', which knows where each sentence starts.
  */
 export async function transcribeAudioBytes(env, buf, { fileName = 'audio.webm', contentType = 'audio/webm', language = 'no', userId = null, requireUserKey = false, engine = 'openai' } = {}) {
+  const chunkLimit = engine === 'azure-eu-transcribe' ? AZURE_EU_CHUNK_BYTES : CHUNK_BYTES
+  const singleLimit = engine === 'azure-eu-transcribe' ? AZURE_EU_CHUNK_BYTES : WHISPER_MAX_BYTES
   let pieces
   let pieceExt = null
-  if (buf.length <= WHISPER_MAX_BYTES) {
+  if (buf.length <= singleLimit) {
     pieces = [{ parts: [buf], bytes: buf.length, startMs: 0 }]
   } else if (isWebm(buf)) {
-    pieces = splitWebm(buf, CHUNK_BYTES)
+    pieces = splitWebm(buf, chunkLimit)
   } else {
     // MP4/M4A, WAV, MP3 (audio-split.js). The pieces are files of that kind, whatever the
     // recording was named, so the name and type sent to Whisper come from the splitter.
-    const split = splitAudio(buf, CHUNK_BYTES)
+    const split = splitAudio(buf, chunkLimit)
     if (!split) {
-      throw new Error(`The file is ${(buf.length / 1048576).toFixed(1)} MB and not WebM, MP4/M4A, WAV or MP3; only those can be split on the server (Whisper takes at most 24 MB).`)
+      if (buf.length <= WHISPER_MAX_BYTES) {
+        pieces = [{ parts: [buf], bytes: buf.length, startMs: 0 }]
+      } else {
+        throw new Error(`The file is ${(buf.length / 1048576).toFixed(1)} MB and not WebM, MP4/M4A, WAV or MP3; only those can be split on the server (Whisper takes at most 24 MB).`)
+      }
+    } else {
+      pieces = split.pieces
+      pieceExt = split.ext
+      contentType = split.contentType
+      const tooBig = pieces.find(p => p.bytes > WHISPER_MAX_BYTES)
+      if (tooBig) throw new Error(`A ${split.format} piece is ${(tooBig.bytes / 1048576).toFixed(1)} MB and cannot be made smaller; Whisper takes at most 24 MB.`)
     }
-    pieces = split.pieces
-    pieceExt = split.ext
-    contentType = split.contentType
-    const tooBig = pieces.find(p => p.bytes > WHISPER_MAX_BYTES)
-    if (tooBig) throw new Error(`A ${split.format} piece is ${(tooBig.bytes / 1048576).toFixed(1)} MB and cannot be made smaller; Whisper takes at most 24 MB.`)
   }
   const ext = pieceExt || (fileName.split('.').pop() || 'webm').toLowerCase()
   return whisperPieces(env, pieces, { ext, contentType, language, concurrency: CONCURRENCY, partsOf: (p) => p.parts, keyOpts: { userId, requireUserKey }, engine })
@@ -340,7 +349,8 @@ export async function transcribeMp4FromUrl(env, url, totalBytes, { language = 'n
   if (!moov) throw new Error('MP4 has no moov box (the recording is incomplete) — cannot split')
   if (moov.end - moov.start > MAX_MOOV_BYTES) throw new Error('the MP4 index is too large')
   const moovBytes = await fetchRange(fetchFn, url, moov.start, moov.end)
-  const pieces = planMp4FromMoov(moovBytes, totalBytes, CHUNK_BYTES)
+  const chunkLimit = engine === 'azure-eu-transcribe' ? AZURE_EU_CHUNK_BYTES : CHUNK_BYTES
+  const pieces = planMp4FromMoov(moovBytes, totalBytes, chunkLimit)
   const tooBig = pieces.find(pc => pc.bytes > WHISPER_MAX_BYTES)
   if (tooBig) throw new Error(`An MP4/M4A piece is ${(tooBig.bytes / 1048576).toFixed(1)} MB and cannot be made smaller; Whisper takes at most 24 MB.`)
   const partsOf = async (piece) => {
