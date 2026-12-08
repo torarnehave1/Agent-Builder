@@ -41,6 +41,7 @@ import { buildGithubAuthorizeUrl, exchangeGithubCode, saveGithubConnection, getG
 import { affiliationEdges, interactionEdges, buildNetwork, resolveNames, loadLayout, saveLayout } from './network-analysis.js'
 import { buildInstagramAuthorizeUrl, connectInstagram, getInstagramConnection, getInstagramConnectionByIgUserId, disconnectInstagram, verifyInstagramWebhookSignature, subscribeAccountToWebhooks, getAccountSubscriptions, sendInstagramMessage, ingestInboundMessage, getThreadByGroupId, relayGroupMessageToInstagram, replyWindowState, backfillThreadParticipant } from './instagram.js'
 import { importRecordingFromUrl } from './recording-import.js'
+import { dropboxToPortfolio } from './dropbox-import.js'
 
 // ---------------------------------------------------------------------------
 // The caller's own X-API-Token, for subrequests to workers that authenticate
@@ -3608,6 +3609,19 @@ export default {
         const r = await importRecordingFromUrl(env, { userId: callerAuth.userId, email: callerAuth.email, url: body.url, name: body.name, tags: body.tags })
         if (!r.ok) return new Response(JSON.stringify({ success: false, error: r.error }), { status: r.status || 400, headers: corsHeaders })
         return new Response(JSON.stringify({ success: true, recordingId: r.recordingId, name: r.name, fileName: r.fileName }), { headers: corsHeaders })
+      }
+
+      // POST /contacts/recordings/import-dropbox — copy an audio file from the caller's connected
+      // Dropbox into their audio portfolio (2026-12-08, for MCP & VEGR Flows).
+      if (pathname === '/contacts/recordings/import-dropbox' && request.method === 'POST') {
+        const callerAuth = await resolveCallerAuth(request, env)
+        if (!callerAuth.token) {
+          return new Response(JSON.stringify({ error: callerAuth.error }), { status: 401, headers: corsHeaders })
+        }
+        const body = await request.json().catch(() => ({}))
+        const r = await dropboxToPortfolio(env, { userId: callerAuth.userId, email: callerAuth.email }, body)
+        if (!r.success) return new Response(JSON.stringify({ success: false, error: r.error }), { status: 400, headers: corsHeaders })
+        return new Response(JSON.stringify(r), { headers: corsHeaders })
       }
 
       // POST /contacts/notes/add — save a note on one contact (a contact_log row of type 'Note').

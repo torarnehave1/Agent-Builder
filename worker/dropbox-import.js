@@ -72,6 +72,6 @@ export async function dropboxToPortfolio(env, { userId, email }, input, deps = {
   console.log(`[dropbox_to_portfolio] user ${userId} imported ${meta.size || '?'} bytes as ${imported.recordingId}`)
   return {
     success: true, recordingId: imported.recordingId, name: imported.name, fileName: imported.fileName,
-    dropboxPath: meta.path_display || path, size: meta.size ?? null,
+    dropboxPath: meta.path_display || path, size: meta.size ?? null, audioUrl: imported.audioUrl || null,
   }
 }

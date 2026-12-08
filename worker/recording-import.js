@@ -41,7 +41,7 @@ export async function importRecordingFromUrl(env, { userId, email, url, name, ta
     }, env, {})
     if (!r || r.success === false) return bad(r?.error || 'The import failed. Nothing was saved.')
     // The caller is told what it needs for the next step; the public audio URL stays here.
-    return { ok: true, recordingId: r.recordingId || null, name: displayName, fileName: r.fileName || `${safeStem}.${ext}` }
+    return { ok: true, recordingId: r.recordingId || null, name: displayName, fileName: r.fileName || `${safeStem}.${ext}`, audioUrl: r.audioUrl || r.r2Url || null }
   } catch (e) {
     return bad(e?.message || String(e), 502)
   }
