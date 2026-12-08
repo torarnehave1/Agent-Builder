@@ -3574,6 +3574,7 @@ export default {
           input.recordingId = str('recordingId')
           input.graphId = str('graphId')
           input.language = str('language')
+          input.world = str('world')
           // vegr.ai's MCP tool (2026-12-02): pay only with the caller's own OpenAI key, never the platform's.
           if (body.requireUserKey === true) input.requireUserKey = true
           // The speech model (2026-12-06): openai (whisper-1) | gpt-transcribe | cloudflare. Anything else is the default.

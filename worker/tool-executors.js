@@ -13107,6 +13107,7 @@ async function executeTranscribeContactRecording(input, env) {
   // A recording that is in the audio portfolio but on NO interaction (an upload, a group
   // conversation, a Zoom file): transcribed just the same, minus the ContactHub note.
   let portfolioOnly = null
+  let detectedWorld = null
   if (raw.startsWith('contactlog:')) {
     if (!logsTableId) throw new Error('No contact_logs table found for this user')
     const byId = await drizzleFetch(env, '/query', { tableId: logsTableId, where: { _id: raw.slice('contactlog:'.length) }, limit: 1 })
@@ -13123,7 +13124,10 @@ async function executeTranscribeContactRecording(input, env) {
       if (!row) portfolioOnly = hit
     } else if (profile?.email) {
       const worldHit = await findWorldOwnerPortfolioRecording(env, profile.email, raw, { graphId: input.graphId })
-      if (worldHit?.hit?.r2Url) portfolioOnly = worldHit.hit
+      if (worldHit?.hit?.r2Url) {
+        portfolioOnly = worldHit.hit
+        if (worldHit.world) detectedWorld = worldHit.world
+      }
     }
   }
   if (!row && !portfolioOnly) throw new Error(`No recording with id ${raw} — neither on a ContactHub interaction nor in the audio portfolio`)
@@ -13183,8 +13187,10 @@ async function executeTranscribeContactRecording(input, env) {
     visible: true,
   }
 
-  // 1. Graph: append to the one given, or create a new private one.
+  // 1. Graph: append to the one given, or create a new private one (in the requested/detected World if any).
   let graphId = typeof input.graphId === 'string' && input.graphId.trim() ? input.graphId.trim() : null
+  const requestedWorld = typeof input.world === 'string' && input.world.trim() ? input.world.trim().toLowerCase() : null
+  let storedWorld = requestedWorld || detectedWorld || null
   if (graphId) {
     const res = await env.KG_WORKER.fetch('https://knowledge-graph-worker/addNode', {
       method: 'POST',
@@ -13195,6 +13201,10 @@ async function executeTranscribeContactRecording(input, env) {
       const t = await res.text().catch(() => '')
       throw new Error(`Transcribed, but adding the node to graph ${graphId} failed (${res.status}): ${t.slice(0, 200)}`)
     }
+    const addData = await res.json().catch(() => ({}))
+    const hdrWorld = res.headers.get('X-Graph-World')
+    if (addData?.world) storedWorld = addData.world
+    else if (hdrWorld) storedWorld = hdrWorld
   } else {
     graphId = crypto.randomUUID()
     const res = await env.KG_WORKER.fetch('https://knowledge-graph-worker/saveGraphWithHistory', {
@@ -13203,6 +13213,7 @@ async function executeTranscribeContactRecording(input, env) {
       body: JSON.stringify({
         id: graphId,
         override: false,
+        ...(storedWorld ? { world: storedWorld } : {}),
         graphData: {
           metadata: {
             title,
@@ -13222,6 +13233,7 @@ async function executeTranscribeContactRecording(input, env) {
     const data = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(`Transcribed, but saving the graph failed (${res.status}): ${data.error || ''}`)
     graphId = data.id || graphId
+    if (data.world) storedWorld = data.world
   }
 
   // 2. The interaction's own note — the same place Contact Hub's "Transkriber" writes. Not twice.
@@ -13234,9 +13246,12 @@ async function executeTranscribeContactRecording(input, env) {
     notesUpdated = true
   }
 
-  const viewerUrl = `https://www.vegvisr.org/gnew-viewer?graphId=${graphId}`
+  const viewerUrl = storedWorld
+    ? `https://editor.${storedWorld}/view?graphId=${graphId}`
+    : `https://editor.vegvisr.org/view?graphId=${graphId}`
   return {
     success: true,
+    world: storedWorld,
     message:
       `Transcribed ${row ? `the recording with ${contactName}` : `the audio-portfolio recording "${subject}"`} (${dateLabel} kl. ${timeLabel}): ${tx.chunks} part(s), ` +
       `${tx.text.length} characters${tx.failed ? `, ${tx.failed} part(s) FAILED` : ''}, with ${tx.model} in ${Math.round((tx.ms || 0) / 1000)} s${tx.audioSeconds ? ` (${Math.round(tx.audioSeconds / 60)} min of audio)` : ''}. ` +
