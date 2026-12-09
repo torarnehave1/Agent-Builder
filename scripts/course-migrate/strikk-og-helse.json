@@ -1,0 +1,53 @@
+{
+ "world": "sodesign.no",
+ "slug": "strikk-og-helse",
+ "title": "Strikk og helse",
+ "album": "Strikk og helse",
+ "folder": "kurs/strikk-og-helse",
+ "metaArea": "#STRIKKESKOLEN #STRIKKOGHELSE",
+ "glossary": "strikking",
+ "language": "no",
+ "product": {
+  "kind": "library",
+  "status": "draft",
+  "access": {
+   "type": "membership",
+   "ref": "den-lille-strikkeskolen"
+  },
+  "category": [
+   "Strikk og helse"
+  ],
+  "level": null
+ },
+ "source": {
+  "system": "kajabi",
+  "product_id": 503165,
+  "product": "Den lille strikkeskolen",
+  "module": "Strikk og helse",
+  "category_id": 2149604581
+ },
+ "videoDir": "/Volumes/T7/Kajabi/video/den-lille-strikkeskolen/strikk-og-helse/Komprimert",
+ "lessons": [
+  {
+   "lesson_id": 2159218668,
+   "title": "Litteratur – Derfor er strikking bra for helsa - artikkel fra tara.no",
+   "type": "text",
+   "info": "\"I den internasjonale samlestudien «Knitting and Well-being», er strikkingen nøye gått etter i sømmene. Rapporten viser hva praktisk arbeid gjør med oss. Over 3000 strikkere fra 31 land bekrefter at et garnnøste og to pinner kan løse floker som hodet ikke klarer på egenhånd.\"\n\n**Les hele artikkelen her: [´Derfor er strikking bra for helsa´](https://tara.no/livsstil/derfor-er-strikking-bra-for-helsa)**",
+   "category_id": 2149916008
+  },
+  {
+   "lesson_id": 2159242028,
+   "title": "Litteratur – Knit for Health and Wellness - bok (må kjøpes)",
+   "type": "text",
+   "info": "## Knit for Health & Wellness: How to knit a flexible mind and more...\n\nBok av Betsann Corkhill\n\nMerk: Boken er på engelsk og må kjøpes (dette er ikke sponset, bare et tips fra meg).\n\nDen fåes både som Paperback (hard-perm bok) og til Kindle.\n\nLink: [Knit for Health and Wellness - Amazon](https://www.amazon.com/Knit-Health-Wellness-knit-flexible-ebook/dp/B00KVL5OQ8)\n\nBetsan Corkhill's bok vil endre måten du ser på helse, velvære og strikking. Boken skiller seg ut fra andre selv-hjelps bøker ved å vise hvordan et aktivt arbeid påvirker din helse, og hvordan dette kan benyttes når som helst og hvor som helst. Bokstavelig talt sitter du med makten i egne hender.\n\nOppdag –\n\n- Sammenhengen mellom strikking og ledende forskning innen nevrovitenskap\n- Hvordan bevegelsene i hendene dine påvirker hjernen din\n- Hvordan strikking påvirker din sinnstilstand på en naturlig måte som leger over hele verden oppfordrer til\n- Hvordan strikking kan brukes som et verktøy til å hjelpe alle, inkludert den med komplekse helseproblemer\n- Hvordan strikking kan være med å bygge sterke sosiale nettverk\n- Hvordan strikking kan hjelpe på følelsen av å ensomhet, og gi en følelse av tilhørighet og glede\n- Hvordan terapeutisk strikking kan starte en helbredende prosess i kropp og sinn\n\nLær hvordan du kan –\n\n- Bruke strikking som terapi\n- Velge garn og pinner som er best for deg\n- Finne ut hvilke strikkeprosjekter som kan passe best for deg og når de passer best å gjøre\n- Bruke terapeutisk strikking til å føle deg bedre - når som helst og hvor som helst.\n\nBetsan er en annerkjent ekspert på hvordan man bruker terapeutisk strikking for bedre helse og forbedre sykdom. Hun har forsket på dette siden 2005.",
+   "category_id": 2149916008
+  },
+  {
+   "lesson_id": 2159242811,
+   "title": "Litteratur – How a Psychiatrist uses knitting to heal - Youtube video",
+   "type": "text",
+   "info": "Dette er en kort video om en lege og psykolog som bruker strikking som avspenning.\n\nVideoen er på sveitsisk, med engelsk tekst\n\nVideoen er på litt over 3 minutter - mot slutten snakker hun litt om hvordan bevegelse med begge armer er med på å helbrede hjernen etter traume!\n\nLink: [Youtubevideo](https://www.youtube.com/watch?v=dTTJjD_q2Ik)",
+   "category_id": 2149916008
+  }
+ ]
+}
