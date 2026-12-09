@@ -401,6 +401,22 @@ async function uploadFile(key, file, type, meta) {
 // filter picks the most representative of the next 120 frames. A manifest can set imageAt (seconds).
 async function courseImage() {
   const first = m.lessons.find((l) => l.type === 'video')
+  if (!first) {
+    const imgLesson = m.lessons.find((l) => Array.isArray(l.images) && l.images.length)
+    const imgFile = imgLesson && state.files[`${imgLesson.lesson_id}:img:${imgLesson.images[0]}`]
+    if (imgFile) {
+      const src = `img:${imgFile.sha256}`
+      if (state.course.image && state.course.image.src === src) { log('course image cached'); return state.course.image }
+      state.course.image = { key: imgFile.key, src }
+      save()
+      log(`course image from lesson image: ${imgFile.key}`)
+      return state.course.image
+    }
+    state.course.image = null
+    save()
+    log('course image skipped (no video or lesson images)')
+    return null
+  }
   const video = path.join(m.videoDir, first.file)
   const at = m.imageAt ?? Math.round(duration(video) * 0.3)
   const key = `${m.folder}/kursbilde.jpg`

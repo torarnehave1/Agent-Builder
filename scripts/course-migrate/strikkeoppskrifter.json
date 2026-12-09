@@ -1,0 +1,106 @@
+{
+ "world": "sodesign.no",
+ "slug": "strikkeoppskrifter",
+ "title": "Strikkeoppskrifter med teknikkvideoer",
+ "album": "Strikkeoppskrifter med teknikkvideoer",
+ "folder": "kurs/strikkeoppskrifter",
+ "metaArea": "#STRIKKESKOLEN #STRIKKEOPPSKRIFTER",
+ "glossary": "strikking",
+ "language": "no",
+ "product": {
+  "kind": "library",
+  "status": "draft",
+  "access": {
+   "type": "membership",
+   "ref": "den-lille-strikkeskolen"
+  },
+  "category": [
+   "Strikkeoppskrifter"
+  ],
+  "level": null
+ },
+ "source": {
+  "system": "kajabi",
+  "product_id": 503165,
+  "product": "Den lille strikkeskolen",
+  "module": "Strikkeoppskrifter med teknikkvideoer",
+  "category_id": 2149435730
+ },
+ "videoDir": "/Volumes/T7/Kajabi/video/den-lille-strikkeskolen/strikkeoppskrifter/Komprimert",
+ "lessons": [
+  {
+   "lesson_id": 2166786459,
+   "title": "Fjellgenseren hund med link",
+   "type": "text",
+   "info": "Her finner du oppskrift på fjellgenseren til hund med linker til teknikkbibilioteket. All tekst som har rosa farge i oppskriften kan du trykke på for å komme til en video som viser deg den delen av oppskriften. Du må være logget inn i medlemsportalen for at linkene skal fungere.",
+   "pdf": "Fjellgenseren_Hundlink.pdf",
+   "pdfLabel": "Last ned oppskrift: Fjellgenseren hund (PDF)"
+  },
+  {
+   "lesson_id": 2182995705,
+   "title": "Skilpaddehette med link",
+   "type": "text",
+   "info": "{{img:2182995705-skilpaddehette.png}}\n\nHer finner du oppskrift på Skilpaddehette med linker til teknikkvideoer. Alle steder i oppskriften som har understrek kan du klikke på for å komme til en video som forklarer den teknikken. Du må være logget inn i medlemsportalen for at linken skal fungere. God strikking :)",
+   "images": [
+    "2182995705-skilpaddehette.png"
+   ],
+   "pdf": "Skilpaddehette_mlink.pdf",
+   "pdfLabel": "Last ned oppskrift: Skilpaddehette (PDF)"
+  },
+  {
+   "lesson_id": 2188599713,
+   "title": "Klut med sjakkruter",
+   "type": "text",
+   "info": "For å få veiledning på denne oppskriften kan du følge strikkekurset på Bobleklut. De strikkes på akkurat samme måte, bare med annet mønster.\n\nKurs på Bobleklut finner du [HER](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2157888366/posts/2188599065)\n\n{{img:2188599713-klut-med-sjakkruter.jpg}}",
+   "images": [
+    "2188599713-klut-med-sjakkruter.jpg"
+   ],
+   "pdf": "Klut_med_sjakkruter.pdf",
+   "pdfLabel": "Last ned oppskrift: Klut med sjakkruter (PDF)"
+  },
+  {
+   "lesson_id": 2188615877,
+   "title": "Klut med kryss",
+   "type": "text",
+   "info": "For å få veiledning på denne oppskriften kan du følge strikkekurset på Bobleklut. De strikkes på akkurat samme måte, bare med annet mønster.\n\nKurs på Bobleklut finner du [HER](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2157888366/posts/2188599065)\n\n{{img:2188615877-klut-med-kryss.jpg}}",
+   "images": [
+    "2188615877-klut-med-kryss.jpg"
+   ],
+   "pdf": "Klut_med_kryss.pdf",
+   "pdfLabel": "Last ned oppskrift: Klut med kryss (PDF)"
+  },
+  {
+   "lesson_id": 2188615901,
+   "title": "Klut på skrå",
+   "type": "text",
+   "info": "For å få veiledning på denne oppskriften kan du følge strikkekurset på Bobleklut. De strikkes på akkurat samme måte, bare med annet mønster.\n\nKurs på Bobleklut finner du [HER](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2157888366/posts/2188599065)\n\n{{img:2188615901-klut-pa-skra.jpg}}",
+   "images": [
+    "2188615901-klut-pa-skra.jpg"
+   ],
+   "pdf": "Klut_pa_skra_.pdf",
+   "pdfLabel": "Last ned oppskrift: Klut på skrå (PDF)"
+  },
+  {
+   "lesson_id": 2188616058,
+   "title": "Klut med 3D boks",
+   "type": "text",
+   "info": "For å få veiledning på denne oppskriften kan du følge strikkekurset på Bobleklut. De strikkes på akkurat samme måte, bare med annet mønster.\n\nKurs på Bobleklut finner du [HER](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2157888366/posts/2188599065)\n\n{{img:2188616058-klut-med-3d-boks.jpg}}",
+   "images": [
+    "2188616058-klut-med-3d-boks.jpg"
+   ],
+   "pdf": "Klut_med_3D_boks.pdf",
+   "pdfLabel": "Last ned oppskrift: Klut med 3D boks (PDF)"
+  },
+  {
+   "lesson_id": 2190208285,
+   "title": "Sval sommersinglet med link",
+   "type": "text",
+   "info": "{{img:2190208285-sval-sommersinglet.jpg}}\n\nHer finner du oppskrift på Sval sommersinglet med linker til teknikkvideoer. I oppskriften vil du se enkelte deler med understrek. Dette er steder hvor du kan trykke for å komme direkte inn i en video som viser deg hvordan du gjør denne delen av oppskriften. Lykke til!",
+   "images": [
+    "2190208285-sval-sommersinglet.jpg"
+   ],
+   "pdf": "Sval_sommersinglet_med_link.pdf",
+   "pdfLabel": "Last ned oppskrift: Sval sommersinglet (PDF)"
+  }
+ ]
+}
