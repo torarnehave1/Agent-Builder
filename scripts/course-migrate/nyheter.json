@@ -1,0 +1,48 @@
+{
+ "world": "sodesign.no",
+ "slug": "nyheter",
+ "title": "Nyheter",
+ "album": "Nyheter",
+ "folder": "kurs/nyheter",
+ "metaArea": "#STRIKKESKOLEN #NYHETER",
+ "glossary": "strikking",
+ "language": "no",
+ "product": {
+  "kind": "library",
+  "status": "draft",
+  "access": {
+   "type": "membership",
+   "ref": "den-lille-strikkeskolen"
+  },
+  "category": [
+   "Nyheter"
+  ],
+  "level": null
+ },
+ "source": {
+  "system": "kajabi",
+  "product_id": 503165,
+  "product": "Den lille strikkeskolen",
+  "module": "Nyheter",
+  "category_id": 2152633018
+ },
+ "videoDir": "/Volumes/T7/Kajabi/video/den-lille-strikkeskolen/nyheter/Komprimert",
+ "lessons": [
+  {
+   "lesson_id": 2166717148,
+   "title": "Sval sommersinglet - oppskrift med link – Sval sommersinglet",
+   "type": "text",
+   "info": "Nå finner du enn ny oppskrift i medlemsportalen. Sval sommersinglet!\n\nDenne singleten er et morsomt prosjekt, med flere teknikker du kan lære. Singleten egner seg godt rett mot huden, men også under en tynn gensere.\n\nHer er link direkte til oppskriften: [Sval sommersinglet](https://www.stineoksvolddesign.no/products/den-lille-strikkeskolen/categories/2149435730/posts/2190208285)\n\nSamstrikk: Fra 20. august til 16. september holder vi samstrikk på denne singleten. Samstrikken er gratis for deg som er medlem.\n\nGod strikking!",
+   "category_id": 2152633189,
+   "pdf": "Skilpaddehette_mlink.pdf",
+   "pdfLabel": "Last ned: Skilpaddehette (PDF)"
+  },
+  {
+   "lesson_id": 2166717134,
+   "title": "Den lille strikkeskolen på app – Last ned appen",
+   "type": "text",
+   "info": "Nå kan du laste ned en app som gjør det mulig å bruke Den lille strikkeskolen rett fra mobilen i stedet for å måtte gå gjennom en nettleser.\n\nAppen du laster ned heter Kajabi og har logoen som du ser på bildet.\n\nNår du har lastet ned appen og logget inn med brukernavn og passord som vanlig, vil du finne Den lille strikkeskolen inne i appen.\n\nHer er nedlastingslink for Apple: [https://apps.apple.com/us/app/kajabi/id1485646310](https://apps.apple.com/us/app/kajabi/id1485646310)\n\nHer er nedlastingslink for Android: [https://play.google.com/store/apps/details?id=kajabi.kajabiapp&pli=1](https://play.google.com/store/apps/details?id=kajabi.kajabiapp&pli=1)",
+   "category_id": 2152633187
+  }
+ ]
+}
