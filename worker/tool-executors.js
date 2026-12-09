@@ -2678,10 +2678,67 @@ async function readPublishedKey(host, env, viaBinding) {
 // brand-worker over the binding first (a public read of our own zones 522s), then the host itself
 // (a World host is served by the World's own proxy, which the binding cannot see).
 async function executeFindPublishedPage(input, env) {
-  let host = String(input.host || input.url || '').trim().toLowerCase()
-  try { if (/^https?:\/\//.test(host)) host = new URL(host).hostname } catch { /* keep as typed */ }
+  const rawInput = String(input.host || input.url || '').trim()
+  let host = rawInput.toLowerCase()
+  let pathname = ''
+  try {
+    const parsed = new URL(/^https?:\/\//.test(rawInput) ? rawInput : `https://${rawInput}`)
+    host = parsed.hostname.toLowerCase()
+    pathname = parsed.pathname || ''
+  } catch { /* keep as typed */ }
   host = host.replace(/\/.*$/, '').replace(/\.$/, '')
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) return { success: false, error: `host must be a hostname like sodesign.vegr.ai (got "${input.host || input.url || ''}").` }
+
+  // SEO hosts (seo.<domain>) serve static SEO graph pages from SEO_PAGES KV (not html:<host>).
+  // Browsers visiting /graph/<slug> intentionally 302-redirect to the editor; crawlers and
+  // ?static=1 / ?format=json / /raw receive the static SEO page directly.
+  if (host.startsWith('seo.')) {
+    const m = /^\/graph\/([a-z0-9-]+)(?:\/raw)?\/?$/i.exec(pathname)
+    if (m) {
+      const slug = m[1].toLowerCase()
+      try {
+        const r = await fetch(`https://${host}/graph/${encodeURIComponent(slug)}?format=json`, { headers: { Accept: 'application/json' } })
+        if (r.ok) {
+          const j = await r.json().catch(() => null)
+          if (j && j.graphId) {
+            return {
+              success: true, host, published: true, kind: 'seo-page', via: 'seo-worker',
+              slug, graphId: j.graphId, title: j.title || null, description: j.description || null, ogImage: j.ogImage || null,
+              seoUrl: `https://${host}/graph/${slug}`,
+              staticPreviewUrl: `https://${host}/graph/${slug}?static=1`,
+              message: `https://${host}/graph/${slug} is a LIVE published SEO page for graph ${j.graphId}${j.title ? ` ("${j.title}")` : ''}. Regular browsers intentionally 302-redirect to the interactive editor; search crawlers and https://${host}/graph/${slug}?static=1 receive the static SEO HTML directly.`,
+            }
+          }
+        }
+        return {
+          success: true, host, published: false, kind: 'seo-page', slug,
+          message: `No SEO page is published at https://${host}/graph/${slug} (HTTP ${r.status}). Publish it with publish_seo_page.`,
+        }
+      } catch (e) {
+        return { success: true, host, published: false, kind: 'seo-page', slug, message: `Could not reach ${host} (${e.message}).` }
+      }
+    }
+    try {
+      const hr = await fetch(`https://${host}/health`, { headers: { Accept: 'application/json' } })
+      const health = hr.ok ? await hr.json().catch(() => null) : null
+      if (health && health.status === 'ok') {
+        let slugs = []
+        try {
+          const sr = await fetch(`https://${host}/sitemap.xml`)
+          if (sr.ok) {
+            const xml = await sr.text()
+            slugs = [...xml.matchAll(/<loc>https?:\/\/[^<]+\/graph\/([^<\/]+)<\/loc>/g)].map((x) => x[1])
+          }
+        } catch { /* sitemap optional */ }
+        return {
+          success: true, host, published: slugs.length > 0, kind: 'seo-host', via: health.service || 'seo-worker',
+          store: health.store || 'seo-worker', slugs,
+          sitemapUrl: `https://${host}/sitemap.xml`,
+          message: `${host} is an active SEO host (${health.store || health.service || 'seo-worker'}) serving /graph/<slug> pages (not html:${host}). ${slugs.length ? `Published SEO slugs (${slugs.length}): ${slugs.join(', ')}.` : 'No SEO pages listed in sitemap.xml yet.'} Pass a full https://${host}/graph/<slug> URL to inspect one page.`,
+        }
+      }
+    } catch { /* fall through to HTML_PAGES check */ }
+  }
   let found = null
   let via = null
   if (env.BRAND_WORKER) {

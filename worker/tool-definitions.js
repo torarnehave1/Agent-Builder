@@ -352,7 +352,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'find_published_page',
-    description: "Which graph and html-node a live site serves. Give a host or URL (e.g. sodesign.vegr.ai, https://minside.nibi.no/). Asks the page store that actually serves the host and returns graphId, nodeId, publishedAt and the graph title. USE THIS — not search_graphs — for 'which graph is published on <host>': a published page is a stored snapshot, so the hostname is usually not in any graph's text. Read-only.",
+    description: "Which graph and html-node a live site serves, OR whether a static SEO page on seo.<domain>/graph/<slug> is live. Give a host or full URL (e.g. sodesign.vegr.ai, https://minside.nibi.no/, https://seo.torarnehave.no/graph/uha). For html-node sites, asks the page store and returns graphId, nodeId, publishedAt and title. For seo.<domain> hosts/URLs, checks ?format=json and /sitemap.xml (because regular browsers intentionally 302-redirect to the editor). USE THIS — not search_graphs or fetch_url — to check whether a site or SEO page is live. Read-only.",
     input_schema: {
       type: 'object',
       properties: {
