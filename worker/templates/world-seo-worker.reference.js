@@ -464,6 +464,12 @@ function generateStaticHTML(options) {
   // Generate rich HTML content per node type (sanskrit-ord, wnote-node, epost-nyhetsbrev, oppgave/milepael/timeline, images, fulltext)
   const nodesToRender = Number.isFinite(maxNodes) ? nodes.slice(0, maxNodes) : nodes
   let heroImageUrl = ''
+  const customNodes = []
+  const wrapCustom = (node, fallbackHtml) => {
+    const idx = customNodes.length
+    customNodes.push(node)
+    return `<div class="vn-host" data-vn-idx="${idx}"><div class="seo-fallback">${fallbackHtml}</div></div>`
+  }
   nodesToRender.forEach((node) => {
     if (!includeHiddenNodes && node.visible === false) return
     const type = String(node.type || 'fulltext')
@@ -507,7 +513,7 @@ function generateStaticHTML(options) {
         ? `<div class="sk-bibl">Kilder: ${node.bibl.map((b) => /^https?:\/\//.test(b) ? `<a href="${escapeHtml(b)}" target="_blank" rel="noopener">${escapeHtml(b)}</a>` : escapeHtml(b)).join(' · ')}</div>`
         : ''
 
-      contentHTML += `
+      contentHTML += wrapCustom(node, `
         <section class="graph-node node-sanskrit">
           <div class="sk-head">
             ${dev}
@@ -517,7 +523,7 @@ function generateStaticHTML(options) {
             </div>
           </div>
           ${aksharaHtml}${soundsHtml}${sylHtml}${rootsHtml}${biblHtml}
-        </section>`
+        </section>`)
       return
     }
 
@@ -526,13 +532,13 @@ function generateStaticHTML(options) {
       const sub = meta.subject || node.label || 'Nyhetsbrev'
       const metaBits = [meta.from || meta.sender, meta.date || meta.sentAt].filter(Boolean).map(escapeHtml).join(' · ')
       const summary = meta.summary ? `<div class="node-summary">${escapeHtml(meta.summary)}</div>` : ''
-      contentHTML += `
+      contentHTML += wrapCustom(node, `
         <section class="graph-node node-newsletter">
           <div class="node-kicker">Nyhetsbrev${metaBits ? ` · ${metaBits}` : ''}</div>
           <h2>${escapeHtml(sub)}</h2>
           ${summary}
           <div class="node-body">${renderNodeInfo(rawInfo)}</div>
-        </section>`
+        </section>`)
       return
     }
 
@@ -540,34 +546,35 @@ function generateStaticHTML(options) {
     if (type === 'oppgave' || type === 'project-timeline-event' || type.startsWith('milepael-')) {
       const status = meta.status ? `<span class="badge badge-${escapeHtml(String(meta.status).toLowerCase())}">${escapeHtml(meta.status)}</span>` : ''
       const bits = [meta.date, meta.ansvarlig, meta.oppdatert ? `Oppdatert ${meta.oppdatert}` : ''].filter(Boolean).map(escapeHtml).join(' · ')
-      contentHTML += `
+      contentHTML += wrapCustom(node, `
         <section class="graph-node node-plan">
           <div class="node-kicker">${status}${bits ? ` <span>${bits}</span>` : ''}</div>
           <h2>${nodeTitle}</h2>
           <div class="node-body">${renderNodeInfo(rawInfo)}</div>
-        </section>`
+        </section>`)
       return
     }
 
     // Reflection / note node (wnote-node)
     if (type === 'wnote-node') {
       const bits = [meta.kind, meta.author, meta.date].filter(Boolean).map(escapeHtml).join(' · ')
-      contentHTML += `
+      contentHTML += wrapCustom(node, `
         <section class="graph-node node-wnote">
           ${bits ? `<div class="node-kicker">${bits}</div>` : ''}
           <h2>${nodeTitle}</h2>
           <div class="node-body">${renderNodeInfo(rawInfo)}</div>
-        </section>`
+        </section>`)
       return
     }
 
-    // Default / fulltext node
+    // Default / fulltext (or any other custom node type)
     if (node.label || rawInfo.trim()) {
-      contentHTML += `
+      const block = `
         <section class="graph-node">
           ${nodeTitle ? `<h2>${nodeTitle}</h2>` : ''}
           <div class="node-body">${renderNodeInfo(rawInfo)}</div>
         </section>`
+      contentHTML += type !== 'fulltext' ? wrapCustom(node, block) : block
     }
   })
 
@@ -742,6 +749,41 @@ function generateStaticHTML(options) {
     <span>${siteName}</span>
     <span><a href="${escapeHtml(interactiveUrl)}">Åpne i interaktiv grafvisning →</a></span>
   </footer>
+  ${customNodes.length ? `<script id="vn-data" type="application/json">${JSON.stringify(customNodes).replace(/</g, '\\u003c')}</script>
+  <script src="https://api.vegvisr.org/components/vegvisr-node.js" defer></script>
+  <script>
+    (function () {
+      var world = ${JSON.stringify(originDomain || '')};
+      var raw = document.getElementById('vn-data');
+      if (!raw) return;
+      var nodes = [];
+      try { nodes = JSON.parse(raw.textContent || '[]'); } catch (e) { return; }
+      if (!nodes.length) return;
+      function mount() {
+        if (!window.VegvisrNode || !customElements.get('vegvisr-node')) return;
+        window.VegvisrNode.approvedTypes(undefined, world).then(function (types) {
+          document.querySelectorAll('.vn-host[data-vn-idx]').forEach(function (host) {
+            var n = nodes[Number(host.getAttribute('data-vn-idx'))];
+            if (!n || !types || !types.has(n.type)) return;
+            var el = document.createElement('vegvisr-node');
+            el.style.display = 'block';
+            el.style.marginBottom = '1.75rem';
+            el.world = world;
+            el.theme = 'light';
+            el.node = n;
+            var fb = host.querySelector('.seo-fallback');
+            if (fb) fb.style.display = 'none';
+            host.appendChild(el);
+          });
+        }).catch(function () {});
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () { customElements.whenDefined('vegvisr-node').then(mount); });
+      } else {
+        customElements.whenDefined('vegvisr-node').then(mount);
+      }
+    })();
+  </script>` : ''}
 </body>
 </html>`
 }
