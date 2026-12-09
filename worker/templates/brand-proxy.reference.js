@@ -1,4 +1,4 @@
-// REFERENCE COPY of template:brand-proxy in WORLD_TEMPLATES KV, as deployed 2026-12-04 (seo.<World domain> passes through to seo-worker, redirects handed to the browser; 2026-11-08: graph/API data paths to knowledge/api.vegvisr.org when passing through to the vegvisr.org app; 2026-10-27: World brand fallback brand:<parent> on /branding.json; 2026-10-26: contacts origin added; editor origin 2026-10-15).
+// REFERENCE COPY of template:brand-proxy in WORLD_TEMPLATES KV, as deployed 2026-12-09 (seo.<World domain> served locally from the World's own HTML_PAGES KV under seo:graph:<slug>, with /__seo/publish, /__seo/unpublish, /sitemap.xml, /robots.txt, /health — zero platform seo-worker proxying; 2026-11-08: graph/API data paths to knowledge/api.vegvisr.org when passing through to the vegvisr.org app; 2026-10-27: World brand fallback brand:<parent> on /branding.json; 2026-10-26: contacts origin added; editor origin 2026-10-15).
 // The KV key is the SOURCE — deploy_world_proxy reads it, not this file. This copy exists because
 // that template once drifted seven months from any reviewable source, and a change nobody can read
 // is a change nobody can check. Update BOTH when changing the proxy, and keep the KV backup key
@@ -224,6 +224,80 @@ export default {
       return jsonResponse({ ok: true, hostname, exists: Boolean(existing), metadata: metadata || null });
     }
 
+    // World-owned SEO publish/unpublish: stores static SEO pages directly in this World's own
+    // HTML_PAGES KV under seo:graph:<slug> and seo:map:<graphId>, authenticated by the same
+    // HS256 X-Publish-Token (HTML_PUBLISH_SECRET) used by /__html/publish.
+    if (url.pathname === '/__seo/publish' || url.pathname === '/__seo/unpublish') {
+      if (request.method === 'OPTIONS') return jsonResponse({ ok: true });
+      if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+      if (!env.HTML_PAGES) return jsonResponse({ ok: false, error: 'HTML_PAGES binding missing' }, 500);
+      if (!env.HTML_PUBLISH_SECRET) return jsonResponse({ ok: false, error: 'HTML_PUBLISH_SECRET not configured' }, 500);
+
+      let payload = null;
+      try {
+        payload = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+      }
+
+      const claims = await verifyPublishToken(request.headers.get('X-Publish-Token'), env.HTML_PUBLISH_SECRET);
+      if (!claims) return jsonResponse({ ok: false, error: 'Invalid or missing publish token' }, 401);
+      const claimHost = String(claims.hostname || '').trim().toLowerCase();
+      const bodyHost = String(payload?.hostname || url.hostname || '').trim().toLowerCase();
+      if (!claimHost || claimHost !== bodyHost || !bodyHost.startsWith('seo.')) {
+        return jsonResponse({ ok: false, error: 'Publish token is not scoped to this seo.<world> hostname' }, 403);
+      }
+
+      const worldDomain = bodyHost.slice('seo.'.length);
+      const slug = String(payload?.slug || '').trim().toLowerCase();
+      const graphId = String(payload?.graphId || '').trim();
+
+      if (url.pathname === '/__seo/unpublish') {
+        const targetSlug = slug || (graphId ? await env.HTML_PAGES.get(`seo:map:${graphId}`) : '');
+        if (!targetSlug) return jsonResponse({ ok: false, error: 'slug or graphId is required' }, 400);
+        await env.HTML_PAGES.delete(`seo:graph:${targetSlug}`);
+        if (graphId) await env.HTML_PAGES.delete(`seo:map:${graphId}`);
+        return jsonResponse({ ok: true, hostname: bodyHost, slug: targetSlug, unpublished: true });
+      }
+
+      const html = String(payload?.html || '');
+      if (!slug || !/^[a-z0-9-]+$/.test(slug) || !graphId || !html) {
+        return jsonResponse({ ok: false, error: 'Valid slug, graphId, and html are required' }, 400);
+      }
+
+      const previousSlug = await env.HTML_PAGES.get(`seo:map:${graphId}`);
+      if (previousSlug && previousSlug !== slug) {
+        await env.HTML_PAGES.put(
+          `seo:graph:${previousSlug}`,
+          JSON.stringify({ graphId, redirectTo: slug, movedAt: new Date().toISOString() }),
+          { metadata: { graphId, redirect: true } },
+        );
+      }
+
+      const canonicalUrl = String(payload?.canonicalUrl || `https://${bodyHost}/graph/${slug}`);
+      const viewUrl = String(payload?.viewUrl || `https://editor.${worldDomain}/view?graphId=${encodeURIComponent(graphId)}`);
+      const record = {
+        graphId,
+        slug,
+        title: String(payload?.title || 'Untitled Graph'),
+        description: String(payload?.description || ''),
+        ogImage: String(payload?.ogImage || ''),
+        keywords: String(payload?.keywords || ''),
+        html,
+        host: bodyHost,
+        world: worldDomain,
+        canonicalUrl,
+        viewUrl,
+        createdAt: new Date().toISOString(),
+        publishedBy: claims.uid || null,
+      };
+      await env.HTML_PAGES.put(`seo:graph:${slug}`, JSON.stringify(record), {
+        metadata: { graphId, slug, title: record.title, updatedAt: record.createdAt },
+      });
+      await env.HTML_PAGES.put(`seo:map:${graphId}`, slug);
+      return jsonResponse({ ok: true, hostname: bodyHost, slug, url: canonicalUrl, store: 'world-kv' });
+    }
+
     // Reading the icon without downloading and parsing the whole page: the caller asks this
     // worker, which already holds the published HTML, and gets back JSON. Must sit ABOVE
     // maybeServeHtmlPage below, which answers every other path with the page itself.
@@ -254,6 +328,104 @@ export default {
         favicon: best ? best.href : null,
         icons: icons.map(({ px, ...rest }) => rest),
       });
+    }
+
+    // World-owned SEO serving on seo.<domain>: reads directly from this World's own HTML_PAGES KV
+    // (seo:graph:<slug>) with zero proxying through vegvisr.org.
+    if (url.hostname.startsWith('seo.') && env.HTML_PAGES) {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: CORS_READ_HEADERS });
+      }
+      const worldDomain = url.hostname.slice('seo.'.length);
+      const seoBaseHeaders = { ...CORS_READ_HEADERS, 'X-SEO-Store': 'world-kv' };
+
+      if (url.pathname === '/health') {
+        return new Response(
+          JSON.stringify({ status: 'ok', service: 'world-seo', host: url.hostname, world: worldDomain, store: 'world-kv' }),
+          { status: 200, headers: { ...seoBaseHeaders, 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url.pathname === '/robots.txt') {
+        return new Response(
+          `User-agent: *\nAllow: /\nSitemap: https://${url.hostname}/sitemap.xml\n`,
+          { status: 200, headers: { ...seoBaseHeaders, 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' } },
+        );
+      }
+
+      if (url.pathname === '/sitemap.xml') {
+        const listed = await env.HTML_PAGES.list({ prefix: 'seo:graph:' });
+        const urls = [];
+        for (const k of listed.keys || []) {
+          if (k.metadata && k.metadata.redirect) continue;
+          const s = k.name.slice('seo:graph:'.length);
+          const lastmod = k.metadata && k.metadata.updatedAt ? `<lastmod>${String(k.metadata.updatedAt).slice(0, 10)}</lastmod>` : '';
+          urls.push(`  <url><loc>https://${url.hostname}/graph/${s}</loc>${lastmod}</url>`);
+        }
+        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`;
+        return new Response(xml, {
+          status: 200,
+          headers: { ...seoBaseHeaders, 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=600' },
+        });
+      }
+
+      if (url.pathname.startsWith('/graph/')) {
+        const pathToken = url.pathname.slice('/graph/'.length).replace(/^\/+|\/+$/g, '');
+        const isRawRoute = pathToken.endsWith('/raw');
+        const slug = isRawRoute ? pathToken.slice(0, -4).replace(/\/+$/g, '') : pathToken;
+        if (!slug) {
+          return new Response('Not Found', { status: 404, headers: { ...seoBaseHeaders, 'Content-Type': 'text/plain; charset=utf-8' } });
+        }
+        const raw = await env.HTML_PAGES.get(`seo:graph:${slug}`);
+        if (!raw) {
+          return new Response('Page not found', { status: 404, headers: { ...seoBaseHeaders, 'Content-Type': 'text/plain; charset=utf-8' } });
+        }
+        let pageData = null;
+        try {
+          pageData = JSON.parse(raw);
+        } catch {
+          return new Response('Invalid SEO record', { status: 500, headers: seoBaseHeaders });
+        }
+        const wantsJson = (url.searchParams.get('format') || '').toLowerCase() === 'json';
+        if (pageData.redirectToUrl && !wantsJson) {
+          return new Response(null, { status: 301, headers: { ...seoBaseHeaders, Location: `${pageData.redirectToUrl}${isRawRoute ? '/raw' : ''}` } });
+        }
+        if (pageData.redirectTo && pageData.redirectTo !== slug && !wantsJson) {
+          return new Response(null, { status: 301, headers: { ...seoBaseHeaders, Location: `https://${url.hostname}/graph/${pageData.redirectTo}${isRawRoute ? '/raw' : ''}` } });
+        }
+        if (wantsJson) {
+          return new Response(
+            JSON.stringify({
+              graphId: pageData.graphId,
+              slug: pageData.slug || slug,
+              title: pageData.title,
+              description: pageData.description,
+              ogImage: pageData.ogImage || null,
+            }),
+            { status: 200, headers: { ...seoBaseHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' } },
+          );
+        }
+
+        const ua = (request.headers.get('User-Agent') || '').toLowerCase();
+        const isCrawler = /googlebot|bingbot|slurp|duckduckbot|baiduspider|yandexbot|facebookexternalhit|twitterbot|linkedinbot|whatsapp|slackbot|discordbot|telegrambot|applebot|chatgpt-user|gptbot|claudebot|anthropic-ai|perplexitybot|oai-searchbot|meta-externalagent|crawl|spider|bot\b/.test(ua);
+        const forceStatic = ['1', 'true', 'yes'].includes((url.searchParams.get('static') || '').toLowerCase());
+
+        if (isCrawler || forceStatic || isRawRoute) {
+          return new Response(pageData.html || '', {
+            status: 200,
+            headers: {
+              ...seoBaseHeaders,
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': isRawRoute ? 'no-store' : 'public, max-age=3600',
+            },
+          });
+        }
+
+        const targetView = pageData.viewUrl || `https://editor.${worldDomain}/view?graphId=${encodeURIComponent(pageData.graphId)}`;
+        return new Response(null, { status: 302, headers: { ...seoBaseHeaders, Location: targetView } });
+      }
+
+      return new Response('Not Found', { status: 404, headers: { ...seoBaseHeaders, 'Content-Type': 'text/plain; charset=utf-8' } });
     }
 
     const maybeServeHtmlPage = async () => {
