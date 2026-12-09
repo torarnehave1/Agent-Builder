@@ -362,7 +362,8 @@ async function handleGraphPage(request, env, world, host, url, corsHeaders) {
     }
   }
 
-  if (isCrawler || forceStatic || isRawRoute) {
+  const serveDirect = String(env.SERVE_DIRECT || '').toLowerCase() === 'true'
+  if (serveDirect || isCrawler || forceStatic || isRawRoute) {
     return new Response(pageData.html || '', {
       status: 200,
       headers: {
@@ -460,331 +461,290 @@ function generateStaticHTML(options) {
   const nodes = sortNodesByOrder(graphData?.nodes || [])
   let contentHTML = ''
 
-  // Generate HTML content from nodes
+  // Generate rich HTML content per node type (sanskrit-ord, wnote-node, epost-nyhetsbrev, oppgave/milepael/timeline, images, fulltext)
   const nodesToRender = Number.isFinite(maxNodes) ? nodes.slice(0, maxNodes) : nodes
-  nodesToRender.forEach(node => {
-    if (includeHiddenNodes || node.visible !== false) {
-      const nodeTitle = escapeHtml(node.label || '')
-      // Truncate the SOURCE (not the rendered HTML) so a cut never lands
-      // inside an element's markup or inside a generated tag.
-      const rawInfo = typeof maxNodeInfoLength === 'number'
-        ? String(node.info || '').substring(0, maxNodeInfoLength)
-        : node.info || ''
-      const nodeInfo = renderNodeInfo(rawInfo)
+  let heroImageUrl = ''
+  nodesToRender.forEach((node) => {
+    if (!includeHiddenNodes && node.visible === false) return
+    const type = String(node.type || 'fulltext')
+    const meta = node.metadata && typeof node.metadata === 'object' ? node.metadata : {}
+    const nodeTitle = escapeHtml(node.label || '')
+    const rawInfo = typeof maxNodeInfoLength === 'number'
+      ? String(node.info || '').substring(0, maxNodeInfoLength)
+      : String(node.info || '')
+
+    // Hero / header image node
+    if (type === 'markdown-image' || type === 'portfolio-image' || type === 'image') {
+      const m = /!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/.exec(rawInfo)
+      const imgSrc = (node.path && /^https?:\/\//.test(node.path) ? node.path : null) || (m ? m[1] : null)
+      if (imgSrc) {
+        if (!heroImageUrl) {
+          heroImageUrl = imgSrc
+          return
+        }
+        contentHTML += `<figure class="node-figure"><img src="${escapeHtml(imgSrc)}" alt="${nodeTitle}" loading="lazy"></figure>`
+      }
+      return
+    }
+
+    // Sanskrit word node (5 layers: Devanagari, akshara/build, sounds/mouth, syllables, roots & meaning)
+    if (type === 'sanskrit-ord') {
+      const dev = meta.devanagari ? `<div class="sk-dev">${escapeHtml(meta.devanagari)}</div>` : ''
+      const trans = meta.meaning?.translation || rawInfo
+      const aksharaHtml = Array.isArray(meta.akshara) && meta.akshara.length
+        ? `<div class="sk-row"><span class="sk-label">Skrift (akṣara)</span><div class="sk-chips">${meta.akshara.map((a) => `<span class="sk-chip"><strong>${escapeHtml(a.d || '')}</strong> ${escapeHtml(a.iast || '')}</span>`).join('')}</div></div>`
+        : ''
+      const soundsHtml = Array.isArray(meta.sounds) && meta.sounds.length
+        ? `<div class="sk-row"><span class="sk-label">Lyder &amp; munnsted</span><div class="sk-chips">${meta.sounds.map((s) => `<span class="sk-chip"><strong>${escapeHtml(s.d || '')}</strong> ${escapeHtml(s.iast || '')} · <em>${escapeHtml(s.place || '')}</em></span>`).join('')}</div>${meta.mouthNote ? `<p class="sk-note">${escapeHtml(meta.mouthNote)}</p>` : ''}</div>`
+        : ''
+      const sylHtml = Array.isArray(meta.syllables) && meta.syllables.length
+        ? `<div class="sk-row"><span class="sk-label">Stavelser &amp; lengde</span><div class="sk-chips">${meta.syllables.map((s) => `<span class="sk-chip"><strong>${escapeHtml(s.t || '')}</strong> (${escapeHtml(s.weight || '')}${s.matra ? `, ${s.matra} mātrā` : ''})</span>`).join('')}</div>${meta.lengthNote ? `<p class="sk-note">${escapeHtml(meta.lengthNote)}</p>` : ''}</div>`
+        : ''
+      const rootsHtml = Array.isArray(meta.meaning?.roots) && meta.meaning.roots.length
+        ? `<div class="sk-row"><span class="sk-label">Rot &amp; betydning</span><ul class="sk-list">${meta.meaning.roots.map((r) => `<li><strong>${escapeHtml(r.t || '')}</strong> — ${escapeHtml(r.no || '')}${r.cognate ? ` (${escapeHtml(r.cognate)})` : ''}</li>`).join('')}</ul>${meta.meaning?.note ? `<p class="sk-note">${escapeHtml(meta.meaning.note)}</p>` : ''}</div>`
+        : (meta.meaning?.note ? `<div class="sk-row"><span class="sk-label">Betydning</span><p class="sk-note">${escapeHtml(meta.meaning.note)}</p></div>` : '')
+      const biblHtml = Array.isArray(node.bibl) && node.bibl.length
+        ? `<div class="sk-bibl">Kilder: ${node.bibl.map((b) => /^https?:\/\//.test(b) ? `<a href="${escapeHtml(b)}" target="_blank" rel="noopener">${escapeHtml(b)}</a>` : escapeHtml(b)).join(' · ')}</div>`
+        : ''
 
       contentHTML += `
-        <section class="graph-node">
+        <section class="graph-node node-sanskrit">
+          <div class="sk-head">
+            ${dev}
+            <div>
+              <h2>${nodeTitle}</h2>
+              ${trans ? `<p class="sk-trans">${escapeHtml(trans)}</p>` : ''}
+            </div>
+          </div>
+          ${aksharaHtml}${soundsHtml}${sylHtml}${rootsHtml}${biblHtml}
+        </section>`
+      return
+    }
+
+    // Newsletter node (epost-nyhetsbrev)
+    if (type === 'epost-nyhetsbrev') {
+      const sub = meta.subject || node.label || 'Nyhetsbrev'
+      const metaBits = [meta.from || meta.sender, meta.date || meta.sentAt].filter(Boolean).map(escapeHtml).join(' · ')
+      const summary = meta.summary ? `<div class="node-summary">${escapeHtml(meta.summary)}</div>` : ''
+      contentHTML += `
+        <section class="graph-node node-newsletter">
+          <div class="node-kicker">Nyhetsbrev${metaBits ? ` · ${metaBits}` : ''}</div>
+          <h2>${escapeHtml(sub)}</h2>
+          ${summary}
+          <div class="node-body">${renderNodeInfo(rawInfo)}</div>
+        </section>`
+      return
+    }
+
+    // Plan / task / milestone / timeline event nodes
+    if (type === 'oppgave' || type === 'project-timeline-event' || type.startsWith('milepael-')) {
+      const status = meta.status ? `<span class="badge badge-${escapeHtml(String(meta.status).toLowerCase())}">${escapeHtml(meta.status)}</span>` : ''
+      const bits = [meta.date, meta.ansvarlig, meta.oppdatert ? `Oppdatert ${meta.oppdatert}` : ''].filter(Boolean).map(escapeHtml).join(' · ')
+      contentHTML += `
+        <section class="graph-node node-plan">
+          <div class="node-kicker">${status}${bits ? ` <span>${bits}</span>` : ''}</div>
           <h2>${nodeTitle}</h2>
-          ${nodeInfo}
-        </section>
-      `
+          <div class="node-body">${renderNodeInfo(rawInfo)}</div>
+        </section>`
+      return
+    }
+
+    // Reflection / note node (wnote-node)
+    if (type === 'wnote-node') {
+      const bits = [meta.kind, meta.author, meta.date].filter(Boolean).map(escapeHtml).join(' · ')
+      contentHTML += `
+        <section class="graph-node node-wnote">
+          ${bits ? `<div class="node-kicker">${bits}</div>` : ''}
+          <h2>${nodeTitle}</h2>
+          <div class="node-body">${renderNodeInfo(rawInfo)}</div>
+        </section>`
+      return
+    }
+
+    // Default / fulltext node
+    if (node.label || rawInfo.trim()) {
+      contentHTML += `
+        <section class="graph-node">
+          ${nodeTitle ? `<h2>${nodeTitle}</h2>` : ''}
+          <div class="node-body">${renderNodeInfo(rawInfo)}</div>
+        </section>`
     }
   })
 
-  const createdBy = graphData?.metadata?.createdBy || 'Unknown'
+  const createdBy = graphData?.metadata?.createdBy || siteName || ''
   const createdDate = graphData?.metadata?.createdAt || new Date().toISOString()
 
-  // JSON-LD structured data
   const structuredData = {
     "@context": "https://schema.org",
     "@type": "Article",
     "headline": title,
     "description": description,
-    "image": imageUrl,
+    ...(imageUrl ? { "image": imageUrl } : {}),
     "datePublished": createdDate,
-    "author": {
-      "@type": "Person",
-      "name": createdBy
-    },
+    "author": { "@type": "Person", "name": createdBy },
     "publisher": {
       "@type": "Organization",
       "name": siteName,
-      "logo": {
-        "@type": "ImageObject",
-        "url": logoUrl || "https://www.vegvisr.org/favicon.ico"
-      }
+      ...(logoUrl ? { "logo": { "@type": "ImageObject", "url": logoUrl } } : {})
     },
-    "mainEntityOfPage": {
-      "@type": "WebPage",
-      "@id": url
-    }
+    "mainEntityOfPage": { "@type": "WebPage", "@id": url }
   }
 
+  const finalHero = heroImageUrl || resolvedOgImage || ''
+
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="no">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-  <!-- Primary Meta Tags -->
   <title>${escapeHtml(title)} | ${siteName}</title>
   <meta name="title" content="${escapeHtml(title)}">
   <meta name="description" content="${escapeHtml(description)}">
   ${keywords ? `<meta name="keywords" content="${escapeHtml(keywords)}">` : ''}
   <meta name="author" content="${escapeHtml(createdBy)}">
 
-  <!-- Open Graph / Facebook -->
   <meta property="og:type" content="article">
   <meta property="og:url" content="${url}">
   <meta property="og:title" content="${escapeHtml(title)}">
   <meta property="og:description" content="${escapeHtml(description)}">
-  <meta property="og:image" content="${imageUrl}">
-  <meta property="og:image:secure_url" content="${imageUrl}">
-  <meta property="og:image:type" content="image/jpeg">
-  <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="${escapeHtml(title)} - ${siteName}">
+  ${imageUrl ? `<meta property="og:image" content="${imageUrl}"><meta property="og:image:secure_url" content="${imageUrl}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">` : ''}
   <meta property="og:site_name" content="${siteName}">
-  <meta property="og:locale" content="en_US">
-  <meta property="fb:app_id" content="1234567890123456">
 
-  <!-- Twitter -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:url" content="${url}">
   <meta name="twitter:title" content="${escapeHtml(title)}">
   <meta name="twitter:description" content="${escapeHtml(description)}">
-  <meta name="twitter:image" content="${imageUrl}">
-  <meta name="twitter:image:alt" content="${escapeHtml(title)} - ${siteName}">
+  ${imageUrl ? `<meta name="twitter:image" content="${imageUrl}">` : ''}
 
-  <!-- LinkedIn -->
-
-  <!-- Canonical URL -->
   <link rel="canonical" href="${url}">
-
-  <!-- Structured Data -->
-  <script type="application/ld+json">
-  ${JSON.stringify(structuredData, null, 2)}
-  </script>
+  <script type="application/ld+json">${JSON.stringify(structuredData)}</script>
 
   <style>
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      line-height: 1.6;
-      color: #2c3e50;
-      background: #f8f9fa;
-      padding: 2rem 1rem;
-    }
-
-    .container {
-      max-width: 1200px;
-      margin: 0 auto;
-      background: white;
-      padding: 2rem;
-      border-radius: 12px;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
-    }
-
-    header {
-      border-bottom: 3px solid #667eea;
-      padding-bottom: 1.5rem;
-      margin-bottom: 2rem;
-    }
-
-    h1 {
-      font-size: 2.5rem;
-      color: #2c3e50;
-      margin-bottom: 1rem;
-      font-weight: 700;
-    }
-
-    .meta-info {
-      display: flex;
-      gap: 1.5rem;
-      color: #6c757d;
-      font-size: 0.95rem;
-    }
-
-    .description {
-      font-size: 1.125rem;
-      color: #495057;
-      line-height: 1.8;
-      margin-bottom: 2rem;
-      padding: 1.5rem;
-      background: #f8f9fa;
-      border-left: 4px solid #667eea;
-      border-radius: 6px;
-    }
-
-    .graph-content {
-      margin-top: 2rem;
-    }
-
-    .graph-node {
-      margin-bottom: 2rem;
-      padding: 1.5rem;
-      background: #f8f9fa;
-      border-radius: 8px;
-      border: 1px solid #dee2e6;
-    }
-
-    .graph-node h2 {
-      font-size: 1.5rem;
-      color: #2c3e50;
-      margin-bottom: 1rem;
-      font-weight: 600;
-    }
-
-    .graph-node p {
-      color: #495057;
       line-height: 1.7;
+      color: #1e293b;
+      background: #f8fafc;
+      padding: 0 1rem 4rem;
     }
-
-    .image-quote {
-      position: relative;
-      display: block;
-      margin: 1.5rem 0;
-      border-radius: 8px;
-      overflow: hidden;
-      min-height: 200px;
-      background: #2c3e50;
-    }
-
-    .image-quote img {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      display: block;
-    }
-
-    .image-quote blockquote {
-      position: relative;
-      z-index: 1;
+    .topbar {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 1.25rem 0;
       display: flex;
       align-items: center;
-      justify-content: center;
-      width: 100%;
-      height: 100%;
-      min-height: 200px;
-      margin: 0;
-      border: 0;
-      color: #fff;
-      font-weight: 600;
-      text-shadow: 2px 2px 4px rgba(0,0,0,0.7);
-    }
-
-    .image-quote .image-quote-cite {
-      position: absolute;
-      z-index: 1;
-      bottom: 10px;
-      right: 15px;
-      color: #fff;
+      justify-content: space-between;
+      gap: 1rem;
       font-size: 0.9rem;
-      font-style: normal;
-      opacity: 0.9;
-      text-shadow: 2px 2px 4px rgba(0,0,0,0.7);
     }
-
-    .cta-section {
-      margin-top: 3rem;
-      padding: 2rem;
-      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-      border-radius: 12px;
-      text-align: center;
-      color: white;
+    .topbar a { color: #4f6d7a; text-decoration: none; font-weight: 600; }
+    .topbar a:hover { text-decoration: underline; }
+    .topbar .open-editor {
+      padding: 0.45rem 0.9rem;
+      border-radius: 999px;
+      background: #4f6d7a;
+      color: #fff;
+      font-size: 0.85rem;
     }
-
-    .cta-section h3 {
-      margin-bottom: 1rem;
-      font-size: 1.75rem;
+    .topbar .open-editor:hover { background: #3b5561; text-decoration: none; }
+    article.container {
+      max-width: 820px;
+      margin: 0 auto;
+      background: #fff;
+      border-radius: 14px;
+      box-shadow: 0 1px 3px rgba(15,23,42,0.06), 0 8px 24px rgba(15,23,42,0.05);
+      overflow: hidden;
     }
-
-    .cta-button {
-      display: inline-block;
-      padding: 1rem 2rem;
-      background: white;
-      color: #667eea;
-      text-decoration: none;
-      border-radius: 8px;
-      font-weight: 600;
-      transition: transform 0.2s;
-      margin-top: 1rem;
+    .hero { width: 100%; max-height: 420px; object-fit: cover; display: block; }
+    .inner { padding: 2.25rem 2.25rem 2.5rem; }
+    header { margin-bottom: 1.75rem; }
+    h1 { font-size: 2.15rem; line-height: 1.2; color: #0f172a; margin-bottom: 0.65rem; letter-spacing: -0.015em; }
+    .meta-info { color: #64748b; font-size: 0.9rem; display: flex; flex-wrap: wrap; gap: 0.9rem; }
+    .description {
+      font-size: 1.08rem;
+      color: #334155;
+      background: #f1f5f9;
+      border-left: 4px solid #4f6d7a;
+      padding: 1rem 1.25rem;
+      border-radius: 6px;
+      margin-bottom: 2rem;
     }
-
-    .cta-button:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 4px 12px rgba(0,0,0,0.2);
-    }
-
+    .graph-node { margin-bottom: 1.75rem; padding: 1.4rem 1.5rem; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; }
+    .graph-node h2 { font-size: 1.3rem; color: #0f172a; margin-bottom: 0.75rem; }
+    .graph-node h3 { font-size: 1.08rem; color: #1e293b; margin: 1.1rem 0 0.4rem; }
+    .graph-node h4 { font-size: 1rem; color: #334155; margin: 0.9rem 0 0.35rem; }
+    .node-body p { margin-bottom: 0.85rem; color: #334155; }
+    .node-body p:last-child { margin-bottom: 0; }
+    .node-body ul { margin: 0.5rem 0 0.9rem 1.35rem; color: #334155; }
+    .node-body li { margin-bottom: 0.35rem; }
+    .node-body blockquote { border-left: 3px solid #94a3b8; padding: 0.4rem 1rem; margin: 0.9rem 0; color: #475569; background: #f8fafc; border-radius: 4px; }
+    .node-body a { color: #2b6cb0; text-decoration: underline; }
+    .node-figure { margin: 1.25rem 0; }
+    .node-figure img { width: 100%; border-radius: 8px; display: block; }
+    .node-kicker { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; margin-bottom: 0.5rem; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+    .node-wnote { background: #f8fafc; border-left: 4px solid #4f6d7a; }
+    .node-sanskrit { background: #fbfcfd; border-color: #cbd5e1; }
+    .sk-head { display: flex; align-items: center; gap: 1.25rem; margin-bottom: 1.1rem; flex-wrap: wrap; }
+    .sk-dev { font-size: 2.8rem; line-height: 1.1; color: #0f172a; background: #eef2f6; padding: 0.4rem 0.9rem; border-radius: 10px; }
+    .sk-trans { color: #475569; font-size: 1.05rem; }
+    .sk-row { margin-top: 0.95rem; padding-top: 0.85rem; border-top: 1px solid #e2e8f0; }
+    .sk-label { display: block; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; margin-bottom: 0.45rem; font-weight: 600; }
+    .sk-chips { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+    .sk-chip { background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 6px; padding: 0.25rem 0.6rem; font-size: 0.9rem; color: #1e293b; }
+    .sk-note { margin-top: 0.5rem; color: #475569; font-size: 0.95rem; }
+    .sk-list { margin: 0.35rem 0 0 1.25rem; color: #334155; }
+    .sk-bibl { margin-top: 0.9rem; font-size: 0.82rem; color: #64748b; word-break: break-word; }
+    .sk-bibl a { color: #4f6d7a; }
+    .node-summary { background: #f1f5f9; padding: 0.75rem 1rem; border-radius: 6px; margin-bottom: 0.9rem; color: #334155; font-size: 0.95rem; }
+    .badge { display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: #e2e8f0; color: #334155; }
+    .badge-ferdig, .badge-done { background: #dcfce7; color: #166534; }
+    .badge-pågår, .badge-doing { background: #fef3c7; color: #92400e; }
     footer {
-      margin-top: 3rem;
-      padding-top: 2rem;
-      border-top: 1px solid #dee2e6;
-      text-align: center;
-      color: #6c757d;
-      font-size: 0.9rem;
+      max-width: 820px;
+      margin: 1.75rem auto 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      font-size: 0.88rem;
+      color: #64748b;
     }
-
-    @media (max-width: 768px) {
-      body {
-        padding: 1rem 0.5rem;
-      }
-
-      .container {
-        padding: 1.5rem;
-      }
-
-      h1 {
-        font-size: 1.75rem;
-      }
-
-      .meta-info {
-        flex-direction: column;
-        gap: 0.5rem;
-      }
+    footer a { color: #4f6d7a; text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+    @media (max-width: 640px) {
+      .inner { padding: 1.5rem 1.25rem; }
+      h1 { font-size: 1.65rem; }
+      .sk-dev { font-size: 2.1rem; }
     }
   </style>
 </head>
 <body>
-  <div class="container">
-    <header>
-      <h1>${escapeHtml(title)}</h1>
-      <div class="meta-info">
-        <span>📝 By ${escapeHtml(createdBy)}</span>
-        <span>📅 ${formatDate(createdDate)}</span>
-        <span>🔗 Knowledge Graph</span>
-      </div>
-    </header>
-
-    <div class="description">
-      ${escapeHtml(description)}
+  <nav class="topbar">
+    <a href="${escapeHtml(siteHome)}">${siteName}</a>
+    <a href="${escapeHtml(interactiveUrl)}" class="open-editor">Åpne interaktiv graf →</a>
+  </nav>
+  <article class="container">
+    ${finalHero ? `<img class="hero" src="${escapeHtml(finalHero)}" alt="${escapeHtml(title)}">` : ''}
+    <div class="inner">
+      <header>
+        <h1>${escapeHtml(title)}</h1>
+        <div class="meta-info">
+          <span>${siteName}</span>
+          <span>${formatDate(createdDate)}</span>
+        </div>
+      </header>
+      <div class="description">${escapeHtml(description)}</div>
+      <div class="graph-content">${contentHTML}</div>
     </div>
-
-    ${contentHTML ? `
-    <div class="graph-content">
-      <h2 style="margin-bottom: 1.5rem; color: #2c3e50;">Content Overview</h2>
-      ${contentHTML}
-      ${nodes.length > 5 ? `<p style="color: #6c757d; font-style: italic; margin-top: 1rem;">+ ${nodes.length - 5} more nodes in the interactive version...</p>` : ''}
-    </div>
-    ` : ''}
-
-    <div class="cta-section">
-      <h3>🎯 Explore the Interactive Knowledge Graph</h3>
-      <p>This is a static preview for search engines and social media. View the full interactive version with all features, visualizations, and connections.</p>
-      <a href="${escapeHtml(interactiveUrl)}" class="cta-button">
-        View Interactive Graph →
-      </a>
-    </div>
-
-    <footer>
-      <p>Powered by <strong>${siteName}</strong> - Visual Knowledge Management</p>
-      <p style="margin-top: 0.5rem;">
-        <a href="${escapeHtml(siteHome)}" style="color: #667eea; text-decoration: none;">Home</a>${homeUrl ? '' : ` •
-        <a href="https://${originDomain}/about" style="color: #667eea; text-decoration: none;">About</a>`}
-      </p>
-    </footer>
-  </div>
+  </article>
+  <footer>
+    <span>${siteName}</span>
+    <span><a href="${escapeHtml(interactiveUrl)}">Åpne i interaktiv grafvisning →</a></span>
+  </footer>
 </body>
 </html>`
 }
-
 
 function renderNodeInfo(info) {
   const source = String(info || '')
@@ -808,12 +768,35 @@ function renderNodeInfo(info) {
 /**
  * Escape a run of text and wrap its blank-line-separated blocks in <p>.
  */
+function formatInlineMd(escaped) {
+  return escaped
+    .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, '<figure class="node-figure"><img src="$2" alt="$1" loading="lazy"></figure>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+}
+
 function renderPlainText(text) {
   return String(text || '')
     .split(/\n\s*\n/)
-    .map(block => block.trim())
+    .map((block) => block.trim())
     .filter(Boolean)
-    .map(block => `<p>${escapeHtml(block)}</p>`)
+    .map((block) => {
+      const lines = block.split(/\n/)
+      if (lines.every((l) => /^\s*[-*]\s+/.test(l))) {
+        return '<ul>' + lines.map((l) => `<li>${formatInlineMd(escapeHtml(l.replace(/^\s*[-*]\s+/, '')))}</li>`).join('') + '</ul>'
+      }
+      if (lines.every((l) => /^\s*>\s?/.test(l))) {
+        return `<blockquote>${lines.map((l) => formatInlineMd(escapeHtml(l.replace(/^\s*>\s?/, '')))).join('<br>')}</blockquote>`
+      }
+      const h3 = /^###\s+(.+)$/.exec(block)
+      if (h3) return `<h4>${formatInlineMd(escapeHtml(h3[1]))}</h4>`
+      const h2 = /^##\s+(.+)$/.exec(block)
+      if (h2) return `<h3>${formatInlineMd(escapeHtml(h2[1]))}</h3>`
+      const h1 = /^#\s+(.+)$/.exec(block)
+      if (h1) return `<h3>${formatInlineMd(escapeHtml(h1[1]))}</h3>`
+      return `<p>${lines.map((l) => formatInlineMd(escapeHtml(l))).join('<br>')}</p>`
+    })
     .join('\n')
 }
 
