@@ -1,0 +1,38 @@
+{
+ "world": "sodesign.no",
+ "slug": "finn-ditt-neste-strikkeprosjekt",
+ "title": "Finn ditt neste strikkeprosjekt",
+ "album": "Finn ditt neste strikkeprosjekt",
+ "folder": "kurs/finn-ditt-neste-strikkeprosjekt",
+ "metaArea": "#STRIKKESKOLEN #PROSJEKTVELGER",
+ "glossary": "strikking",
+ "language": "no",
+ "product": {
+  "kind": "library",
+  "status": "draft",
+  "access": {
+   "type": "membership",
+   "ref": "den-lille-strikkeskolen"
+  },
+  "category": [
+   "Portalside"
+  ],
+  "level": null
+ },
+ "source": {
+  "system": "kajabi",
+  "product_id": 503165,
+  "product": "Den lille strikkeskolen",
+  "module": "Finn ditt neste strikkeprosjekt",
+  "category_id": 2151240614
+ },
+ "videoDir": "/Volumes/T7/Kajabi/video/den-lille-strikkeskolen/finn-ditt-neste-strikkeprosjekt/Komprimert",
+ "lessons": [
+  {
+   "lesson_id": 2161335620,
+   "title": "Finn strikkekurs",
+   "type": "text",
+   "info": "Klikk deg inn her for å finne ditt neste strikkekurs:\n\nHJELP MEG Å FINNE STRIKKEKURS _(prosjektvelger – ny lenke settes inn når siden er klar på sodesign.no)_"
+  }
+ ]
+}

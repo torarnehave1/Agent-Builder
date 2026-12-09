@@ -1,0 +1,38 @@
+{
+ "world": "sodesign.no",
+ "slug": "utmelding",
+ "title": "Utmelding",
+ "album": "Utmelding",
+ "folder": "kurs/utmelding",
+ "metaArea": "#STRIKKESKOLEN #UTMELDING",
+ "glossary": "strikking",
+ "language": "no",
+ "product": {
+  "kind": "library",
+  "status": "draft",
+  "access": {
+   "type": "membership",
+   "ref": "den-lille-strikkeskolen"
+  },
+  "category": [
+   "Portalside"
+  ],
+  "level": null
+ },
+ "source": {
+  "system": "kajabi",
+  "product_id": 503165,
+  "product": "Den lille strikkeskolen",
+  "module": "Utmelding",
+  "category_id": 2151728042
+ },
+ "videoDir": "/Volumes/T7/Kajabi/video/den-lille-strikkeskolen/utmelding/Komprimert",
+ "lessons": [
+  {
+   "lesson_id": 2163193546,
+   "title": "Utmelding",
+   "type": "text",
+   "info": "## KLIKK PÅ LINKEN FOR Å MELDE DEG UT:\n\n_(Utmeldingslenke settes inn når utmelding på sodesign.no er klar.)_"
+  }
+ ]
+}
