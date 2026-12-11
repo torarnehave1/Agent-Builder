@@ -204,5 +204,58 @@ const c = (name, email, labels, extra = {}) => ({ fullName: name, firstName: nam
   check('the system owner still gets the list', owner.status === 200 && Array.isArray(owner.body.records), JSON.stringify(owner).slice(0, 200))
 }
 
+// 2026-12-11: MCP /contacts/* bridge into a World's own contacts database.
+// A World founder (stine.oksvold@gmail.com) with no platform Drizzle table automatically resolves
+// her World contacts store (sodesign.no) without passing `world`, while a system owner gets null
+// without `world` (preserving their own platform table) and can query a World explicitly.
+{
+  const { listWorldContacts, searchWorldContacts, createWorldContact } = await import(path.join(tmp, 'world-contacts.js'))
+  const stine = { email: 'stine.oksvold@gmail.com' }
+  const owner = { email: 'owner@example.com' }
+  const stranger = { email: 'someone@example.com' }
+
+  const created = await createWorldContact(env, stine, {
+    name: 'Synnøve Espeland',
+    email: 'synnove@example.com',
+    phone: '+47 912 34 567',
+    labels: 'Aktive kunder, Strikkevenner',
+    company: 'Garnstua',
+  })
+  check('createWorldContact writes to founder World automatically', created && created.success && created.world === 'sodesign.no' && Boolean(created.contactId), JSON.stringify(created))
+
+  const dupEmail = await createWorldContact(env, stine, {
+    name: 'Synnøve Duplicate',
+    email: 'SYNNOVE@example.com',
+    phone: '+47 999 88 777',
+  })
+  check('createWorldContact refuses duplicate e-mail', dupEmail && dupEmail.duplicate === true, JSON.stringify(dupEmail))
+
+  const dupPhone = await createWorldContact(env, stine, {
+    name: 'Synnøve Phone Dup',
+    email: 'other@example.com',
+    phone: '91234567',
+  })
+  check('createWorldContact refuses duplicate phone (last 8 digits)', dupPhone && dupPhone.duplicate === true, JSON.stringify(dupPhone))
+
+  const listed = await listWorldContacts(env, stine, { limit: 50 })
+  check('listWorldContacts auto-resolves sodesign.no for founder', listed && listed.world === 'sodesign.no' && listed.total > 200 && listed.contacts.length === 50, JSON.stringify({ world: listed?.world, total: listed?.total, n: listed?.contacts?.length }))
+
+  const byLabel = await listWorldContacts(env, stine, { label: 'aktive kunder', limit: 50 })
+  check('listWorldContacts filters by label case-insensitively', byLabel && byLabel.total === 1 && byLabel.contacts[0].name === 'Synnøve Espeland', JSON.stringify(byLabel))
+
+  const foundLower = await searchWorldContacts(env, stine, { query: 'synnøve', limit: 20 })
+  check('searchWorldContacts finds Norwegian Unicode names (synnøve)', foundLower && foundLower.world === 'sodesign.no' && foundLower.total === 1 && foundLower.contacts[0].name === 'Synnøve Espeland', JSON.stringify(foundLower))
+
+  const ownerNoWorld = await listWorldContacts(env, owner, {})
+  check('system owner without explicit world gets null (keeps own platform table)', ownerNoWorld === null, JSON.stringify(ownerNoWorld))
+
+  const ownerWithWorld = await listWorldContacts(env, owner, { world: 'sodesign.no', limit: 10 })
+  check('system owner with explicit world reads sodesign.no', ownerWithWorld && ownerWithWorld.world === 'sodesign.no' && ownerWithWorld.total >= 2, JSON.stringify(ownerWithWorld).slice(0, 200))
+
+  let strangerErr = null
+  try { await listWorldContacts(env, stranger, { world: 'sodesign.no' }) } catch (e) { strangerErr = e }
+  check('stranger with explicit world is refused (403)', strangerErr && strangerErr.status === 403, String(strangerErr))
+}
+
 console.log(failures ? `\n${failures} failure(s)` : '\nall passed')
 process.exit(failures ? 1 : 0)

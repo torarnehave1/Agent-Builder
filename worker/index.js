@@ -32,7 +32,7 @@ import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js
 import { handleConverse, handleConverseTurns, handleConverseUsage } from './converse.js'
 import { isEngine, transcribePieceCloudflare } from './server-transcribe.js'
 import { handleWorldCustomer } from './world-customer.js'
-import { handleWorldContacts, worldOriginCors } from './world-contacts.js'
+import { handleWorldContacts, worldOriginCors, listWorldContacts, searchWorldContacts, createWorldContact } from './world-contacts.js'
 import { handleWorldReports } from './world-reports.js'
 import { handleWorldPayments } from './world-payments.js'
 import { handleWorldCourse } from './world-course.js'
@@ -3494,25 +3494,61 @@ export default {
             createdAt: c._created_at || null,
           }
         }
+        const requestedWorld = typeof body.world === 'string' && body.world.trim() ? body.world.trim().toLowerCase() : null
+        const who = { email: callerAuth.email || '', role: '' }
         try {
           if (pathname === '/contacts/list') {
-            const r = await executeTool('list_contacts', {
-              userId: callerAuth.userId, label: body.label || undefined, limit, offset: Number(body.offset) || 0,
-              createdFrom: body.createdFrom || undefined, createdTo: body.createdTo || undefined,
-            }, env, {})
-            const contacts = (Array.isArray(r?.contacts) ? r.contacts : []).map(lean)
-            return new Response(JSON.stringify({ success: true, contacts, returned: contacts.length, total: Number(r?.total) || contacts.length }), { headers: corsHeaders })
+            if (requestedWorld) {
+              const wr = await listWorldContacts(env, who, {
+                world: requestedWorld, label: body.label || undefined, limit, offset: Number(body.offset) || 0,
+                createdFrom: body.createdFrom || undefined, createdTo: body.createdTo || undefined,
+              })
+              return new Response(JSON.stringify({ success: true, world: wr.world, contacts: wr.contacts, returned: wr.contacts.length, total: wr.total }), { headers: corsHeaders })
+            }
+            try {
+              const r = await executeTool('list_contacts', {
+                userId: callerAuth.userId, label: body.label || undefined, limit, offset: Number(body.offset) || 0,
+                createdFrom: body.createdFrom || undefined, createdTo: body.createdTo || undefined,
+              }, env, {})
+              const contacts = (Array.isArray(r?.contacts) ? r.contacts : []).map(lean)
+              return new Response(JSON.stringify({ success: true, contacts, returned: contacts.length, total: Number(r?.total) || contacts.length }), { headers: corsHeaders })
+            } catch (e) {
+              if (/contact|table/i.test(e.message) && !/^Not a date/.test(e.message)) {
+                const wr = await listWorldContacts(env, who, {
+                  label: body.label || undefined, limit, offset: Number(body.offset) || 0,
+                  createdFrom: body.createdFrom || undefined, createdTo: body.createdTo || undefined,
+                })
+                if (wr) {
+                  return new Response(JSON.stringify({ success: true, world: wr.world, contacts: wr.contacts, returned: wr.contacts.length, total: wr.total }), { headers: corsHeaders })
+                }
+              }
+              throw e
+            }
           }
           if (!String(body.query || '').trim()) {
             return new Response(JSON.stringify({ error: 'query is required' }), { status: 400, headers: corsHeaders })
           }
-          const r = await executeTool('search_contacts', { userId: callerAuth.userId, query: String(body.query), limit }, env, {})
-          const contacts = (Array.isArray(r?.contacts) ? r.contacts : []).map(lean)
-          return new Response(JSON.stringify({ success: true, contacts, returned: contacts.length, total: Number(r?.total) || contacts.length }), { headers: corsHeaders })
+          if (requestedWorld) {
+            const wr = await searchWorldContacts(env, who, { world: requestedWorld, query: String(body.query), limit })
+            return new Response(JSON.stringify({ success: true, world: wr.world, contacts: wr.contacts, returned: wr.contacts.length, total: wr.total }), { headers: corsHeaders })
+          }
+          try {
+            const r = await executeTool('search_contacts', { userId: callerAuth.userId, query: String(body.query), limit }, env, {})
+            const contacts = (Array.isArray(r?.contacts) ? r.contacts : []).map(lean)
+            return new Response(JSON.stringify({ success: true, contacts, returned: contacts.length, total: Number(r?.total) || contacts.length }), { headers: corsHeaders })
+          } catch (e) {
+            if (/contact|table/i.test(e.message)) {
+              const wr = await searchWorldContacts(env, who, { query: String(body.query), limit })
+              if (wr) {
+                return new Response(JSON.stringify({ success: true, world: wr.world, contacts: wr.contacts, returned: wr.contacts.length, total: wr.total }), { headers: corsHeaders })
+              }
+            }
+            throw e
+          }
         } catch (e) {
           // No contacts table for this user is an empty address book, not a server fault.
           // A date the caller typed wrong is the caller's to fix.
-          const status = /^Not a date/.test(e.message) ? 400 : /contact|table/i.test(e.message) ? 404 : 500
+          const status = e.status || (/^Not a date/.test(e.message) ? 400 : /contact|table/i.test(e.message) ? 404 : 500)
           return new Response(JSON.stringify({ error: e.message }), { status, headers: corsHeaders })
         }
       }
@@ -3529,18 +3565,36 @@ export default {
         }
         const body = await request.json().catch(() => ({}))
         const pick = (k) => (typeof body[k] === 'string' && body[k].trim() ? body[k].trim() : undefined)
+        const requestedWorld = pick('world')?.toLowerCase() || null
+        const who = { email: callerAuth.email || '', role: '' }
+        const createArgs = {
+          name: pick('name'), email: pick('email'), phone: pick('phone'),
+          company: pick('company'), job_title: pick('job_title'),
+          labels: pick('labels'), notes: pick('notes'),
+        }
         try {
-          const r = await executeTool('create_contact', {
-            userId: callerAuth.userId,
-            name: pick('name'), email: pick('email'), phone: pick('phone'),
-            company: pick('company'), job_title: pick('job_title'),
-            labels: pick('labels'), notes: pick('notes'),
-          }, env, {})
-          const status = r?.duplicate ? 409 : 200
-          return new Response(JSON.stringify(r), { status, headers: corsHeaders })
+          if (requestedWorld) {
+            const wr = await createWorldContact(env, who, { world: requestedWorld, ...createArgs })
+            const status = wr?.duplicate ? 409 : 200
+            return new Response(JSON.stringify(wr), { status, headers: corsHeaders })
+          }
+          try {
+            const r = await executeTool('create_contact', { userId: callerAuth.userId, ...createArgs }, env, {})
+            const status = r?.duplicate ? 409 : 200
+            return new Response(JSON.stringify(r), { status, headers: corsHeaders })
+          } catch (e) {
+            if (/contacts table/i.test(e.message)) {
+              const wr = await createWorldContact(env, who, createArgs)
+              if (wr) {
+                const status = wr?.duplicate ? 409 : 200
+                return new Response(JSON.stringify(wr), { status, headers: corsHeaders })
+              }
+            }
+            throw e
+          }
         } catch (e) {
-          const status = /requires name, email, and phone/.test(e.message) ? 400
-            : /contacts table/i.test(e.message) ? 404 : 500
+          const status = e.status || (/requires name, email, and phone/.test(e.message) ? 400
+            : /contacts table/i.test(e.message) ? 404 : 500)
           return new Response(JSON.stringify({ success: false, error: e.message }), { status, headers: corsHeaders })
         }
       }

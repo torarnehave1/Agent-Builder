@@ -338,3 +338,210 @@ export async function handleWorldContacts(request, env, url, cors, resolveCaller
     return json({ success: false, error: e.message }, 502, cors)
   }
 }
+
+// ---- MCP /contacts/* bridge into a World's own contacts database (2026-12-11) ---------------------
+// Founders whose contacts live in their World's D1 database (table `contacts`, schema 2) have no
+// per-user Drizzle contacts table on the platform. These helpers project World rows into the exact
+// lean shape returned by /contacts/list, /contacts/search, and /contacts/create.
+
+function leanWorldContact(r) {
+  const addr = parseArr(r.addresses)[0] || null
+  const org = parseObj(r.organization)
+  const orgName = typeof r.organization === 'string' && !r.organization.trim().startsWith('{')
+    ? str(r.organization)
+    : str(org.name)
+  return {
+    id: String(r.id || ''),
+    name: str(r.full_name) || [r.first_name, r.last_name].map(str).filter(Boolean).join(' ') || null,
+    emails: parseArr(r.emails).map((e) => str(e && e.value)).filter(Boolean),
+    phones: parseArr(r.phones).map((p) => str(p && p.value)).filter(Boolean),
+    labels: parseArr(r.labels).map(str).filter(Boolean),
+    organization: orgName || null,
+    address: addr
+      ? {
+          street: str(addr.street) || null,
+          postalCode: str(addr.postalCode) || null,
+          city: str(addr.city) || null,
+          country: str(addr.country) || null,
+        }
+      : null,
+    createdAt: r.created_at || null,
+  }
+}
+
+function statusError(message, status) {
+  const e = new Error(message)
+  e.status = status
+  return e
+}
+
+// Resolve a World's contacts database for `who`:
+// - With explicit `requestedWorld`: enforces `mayHoldContacts` (founder, account holder, or system owner).
+// - Without `requestedWorld`: finds the first World contacts store where `who.email` is founder or account holder.
+export async function resolveWorldContactsStore(env, who, requestedWorld = null) {
+  const me = str(who && who.email).toLowerCase()
+  if (!me) throw statusError('not signed in', 401)
+  const reqDomain = str(requestedWorld).toLowerCase()
+  if (reqDomain) {
+    const gate = await mayHoldContacts(env, { email: me }, reqDomain)
+    if (!gate.ok) throw statusError(gate.error, gate.status)
+    const ctx = await commerceContext(env, gate.domain)
+    if (ctx.error) throw statusError(`${ctx.error}. Run provision_world_commerce for ${gate.domain}.`, ctx.status || 409)
+    if (!(await hasContactsTable(ctx))) {
+      throw statusError(`${gate.domain}'s customer database has no contacts table yet. Run provision_world_commerce for ${gate.domain} (schema 2).`, 409)
+    }
+    return { domain: gate.domain, ctx }
+  }
+  const rows = await env.DB.prepare(
+    `SELECT DISTINCT s.domain
+     FROM world_commerce_stores s
+     JOIN world_founders wf ON LOWER(wf.domain) = LOWER(s.domain)
+     WHERE LOWER(wf.founder_email) = ? OR LOWER(wf.account_holder_email) = ?
+     ORDER BY s.domain`,
+  ).bind(me, me).all().catch(() => ({ results: [] }))
+  for (const row of rows.results || []) {
+    const ctx = await commerceContext(env, row.domain)
+    if (ctx.error) continue
+    if (await hasContactsTable(ctx)) return { domain: row.domain, ctx }
+  }
+  return null
+}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+export async function listWorldContacts(env, who, { world = null, label = null, limit = 50, offset = 0, createdFrom = null, createdTo = null } = {}) {
+  const fromDay = str(createdFrom)
+  const toDay = str(createdTo)
+  if (fromDay && !DAY_RE.test(fromDay)) throw statusError(`Not a date: ${fromDay}`, 400)
+  if (toDay && !DAY_RE.test(toDay)) throw statusError(`Not a date: ${toDay}`, 400)
+  const store = await resolveWorldContactsStore(env, who, world)
+  if (!store) return null
+  const where = []
+  const params = []
+  const lbl = str(label)
+  if (lbl) {
+    where.push(`EXISTS (SELECT 1 FROM json_each(contacts.labels) WHERE LOWER(value) = LOWER(?))`)
+    params.push(lbl)
+  }
+  if (fromDay) {
+    where.push(`substr(created_at, 1, 10) >= ?`)
+    params.push(fromDay)
+  }
+  if (toDay) {
+    where.push(`substr(created_at, 1, 10) <= ?`)
+    params.push(toDay)
+  }
+  const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : ''
+  const orderSql = fromDay || toDay ? 'created_at DESC, full_name COLLATE NOCASE, id' : 'full_name COLLATE NOCASE, id'
+  const lim = Math.min(Math.max(Number(limit) || 50, 1), 200)
+  const off = Math.max(Number(offset) || 0, 0)
+  const countRows = await commerceQuery(store.ctx, `SELECT COUNT(*) AS n FROM contacts${whereSql}`, params)
+  const total = Number(countRows[0]?.n || 0)
+  const rows = await commerceQuery(store.ctx, `SELECT * FROM contacts${whereSql} ORDER BY ${orderSql} LIMIT ? OFFSET ?`, [...params, lim, off])
+  return { world: store.domain, contacts: rows.map(leanWorldContact), total }
+}
+
+// SQLite LIKE is ASCII-case-insensitive; include case variants so Norwegian/Unicode letters
+// (e.g. æ/ø/å) match regardless of capitalisation.
+function likeVariants(q) {
+  const s = str(q)
+  const lower = s.toLowerCase()
+  const upper = s.toUpperCase()
+  const cap = lower ? lower[0].toUpperCase() + lower.slice(1) : ''
+  return [...new Set([s, lower, upper, cap].filter(Boolean))].map((v) => `%${v}%`)
+}
+
+export async function searchWorldContacts(env, who, { world = null, query, limit = 20 } = {}) {
+  const q = str(query)
+  if (!q) throw statusError('query is required', 400)
+  const store = await resolveWorldContactsStore(env, who, world)
+  if (!store) return null
+  const fields = ['full_name', 'first_name', 'last_name', 'nickname', 'email', 'emails', 'phones', 'labels', 'organization', 'addresses']
+  const patterns = likeVariants(q)
+  const clauses = []
+  const params = []
+  for (const f of fields) {
+    for (const p of patterns) {
+      clauses.push(`${f} LIKE ?`)
+      params.push(p)
+    }
+  }
+  const whereSql = ` WHERE (${clauses.join(' OR ')})`
+  const lim = Math.min(Math.max(Number(limit) || 20, 1), 200)
+  const countRows = await commerceQuery(store.ctx, `SELECT COUNT(*) AS n FROM contacts${whereSql}`, params)
+  const total = Number(countRows[0]?.n || 0)
+  const rows = await commerceQuery(store.ctx, `SELECT * FROM contacts${whereSql} ORDER BY full_name COLLATE NOCASE, id LIMIT ?`, [...params, lim])
+  return { world: store.domain, contacts: rows.map(leanWorldContact), total }
+}
+
+export async function createWorldContact(env, who, { world = null, name, email, phone, company, job_title, labels, notes } = {}) {
+  const cleanName = str(name)
+  const cleanEmail = str(email).toLowerCase()
+  const cleanPhone = str(phone)
+  if (!cleanName || !cleanEmail || !cleanPhone) {
+    throw statusError('create_contact requires name, email, and phone', 400)
+  }
+  const store = await resolveWorldContactsStore(env, who, world)
+  if (!store) return null
+  // Duplicate check: exact normalized e-mail, or last 8 digits of phone.
+  const byEmail = await commerceQuery(store.ctx, `SELECT id, full_name FROM contacts WHERE LOWER(email) = ? LIMIT 1`, [cleanEmail])
+  if (byEmail.length) {
+    return {
+      success: false,
+      duplicate: true,
+      world: store.domain,
+      contactId: String(byEmail[0].id),
+      message: `A contact with e-mail ${cleanEmail} already exists (${byEmail[0].full_name || byEmail[0].id}) in ${store.domain}.`,
+    }
+  }
+  const digits = cleanPhone.replace(/\D/g, '')
+  const tail = digits.length >= 8 ? digits.slice(-8) : ''
+  if (tail) {
+    const byPhone = await commerceQuery(
+      store.ctx,
+      `SELECT id, full_name, phones FROM contacts WHERE REPLACE(REPLACE(REPLACE(REPLACE(phones, ' ', ''), '-', ''), '+', ''), '(', '') LIKE ? LIMIT 20`,
+      [`%${tail}%`],
+    )
+    const dup = byPhone.find((r) => parseArr(r.phones).some((p) => str(p && p.value).replace(/\D/g, '').endsWith(tail)))
+    if (dup) {
+      return {
+        success: false,
+        duplicate: true,
+        world: store.domain,
+        contactId: String(dup.id),
+        message: `A contact with phone ${cleanPhone} already exists (${dup.full_name || dup.id}) in ${store.domain}.`,
+      }
+    }
+  }
+  const labelList = Array.isArray(labels)
+    ? labels.map((l) => str(l).replace(/^#/, '')).filter(Boolean)
+    : str(labels)
+      ? str(labels).split(',').map((l) => l.trim().replace(/^#/, '')).filter(Boolean)
+      : []
+  const parts = cleanName.split(/\s+/)
+  const now = nowIso()
+  const id = uuid()
+  const row = {
+    id,
+    email: cleanEmail,
+    full_name: cleanName,
+    first_name: parts[0] || '',
+    middle_name: '',
+    last_name: parts.slice(1).join(' '),
+    nickname: '',
+    birthday: '',
+    notes: str(notes),
+    photo: '',
+    labels: [...new Set(labelList)],
+    emails: [{ label: 'Other', value: cleanEmail }],
+    phones: [{ label: 'Mobile', value: cleanPhone }],
+    addresses: [],
+    websites: [],
+    organization: { name: str(company), title: str(job_title), department: '' },
+    source: 'mcp',
+    created_at: now,
+    updated_at: now,
+  }
+  await upsertRows(store.ctx, [row])
+  return { success: true, world: store.domain, contactId: id, name: cleanName, email: cleanEmail, phone: cleanPhone }
+}
