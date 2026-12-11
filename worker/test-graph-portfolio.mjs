@@ -35,6 +35,7 @@ const need = [
   'isPasswordProtected', 'passwordMatches', 'realtimeVideoUrl', 'cssForHtmlNode',
   'withAccept', 'tokenHeaders', 'inAreas', 'nextFrameHeight', 'cloudflareVideo',
   'frontPlan', 'splitStories', 'readFront', 'placeFront', 'searchRows', 'badgePlan', 'graphCategories',
+  'parseHiddenIds', 'toggleHiddenId', 'excludeHiddenRows',
 ]
 for (const n of need) {
   if (!parts[n]) { console.error(`FAIL: function ${n} not found in components/graph-portfolio.js`); process.exit(1) }
@@ -565,6 +566,26 @@ check('areas narrow World rows like a chip does',
     ids('pusterom') === 'c' && !api.cardData(set[2], { descMax: 180 }).description.includes('pusterom'))
   check('a row without metadata is searched on its title, not a crash', api.searchRows([{ id: 'z', title: 'Bare tittel' }], 'bare').length === 1)
   check('the search does not change the rows it was given', api.searchRows(set, 'tillit') && set.length === 3)
+}
+
+// Hidden articles (data-hidden, 2026-12-11): per-portfolio visibility list.
+{
+  check('parseHiddenIds splits on commas and spaces and de-duplicates',
+    api.parseHiddenIds('graph_a, graph_b, graph_a  graph_c').join(',') === 'graph_a,graph_b,graph_c')
+  check('parseHiddenIds handles empty and null',
+    api.parseHiddenIds('').length === 0 && api.parseHiddenIds(null).length === 0)
+  const base = ['graph_a', 'graph_b']
+  const added = api.toggleHiddenId(base, 'graph_c')
+  const removed = api.toggleHiddenId(base, 'graph_a')
+  check('toggleHiddenId adds or removes without mutating input',
+    added.join(',') === 'graph_a,graph_b,graph_c' &&
+    removed.join(',') === 'graph_b' &&
+    base.join(',') === 'graph_a,graph_b')
+  const rows = [row('graph_a'), row('graph_b'), row('graph_c')]
+  check('excludeHiddenRows drops hidden ids for visitors',
+    api.excludeHiddenRows(rows, ['graph_b']).map((r) => r.id).join(',') === 'graph_a,graph_c')
+  check('excludeHiddenRows with empty list keeps all rows',
+    api.excludeHiddenRows(rows, []).length === 3)
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll checks passed.')

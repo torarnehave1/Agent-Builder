@@ -30,6 +30,7 @@ export const COMPONENT_OPTIONS = {
       categories: { attr: 'data-categories', kind: 'count-or-all', max: 20, default: '0', about: 'How many category badges (the graph\'s own # categories) a card shows: a number, or "all". 0 shows none.' },
       lang: { attr: 'data-lang', ...oneOf(['no', 'en']), default: 'no', about: "The language of the component's own words." },
       title: { attr: 'data-title', kind: 'text', max: 120, default: '', about: 'A heading above the grid; empty removes it.' },
+      hidden: { attr: 'data-hidden', kind: 'id-list', max: 200, default: '', about: 'Comma-separated graph IDs hidden from visitors on this page; empty shows all. Superadmin still sees them dimmed with an eye toggle.' },
     },
   },
 }
@@ -45,7 +46,8 @@ export function describeComponentOptions(component) {
       : o.kind === 'int' ? `a whole number ${o.min}–${o.max}`
         : o.kind === 'columns' ? 'auto | 1–6'
           : o.kind === 'count-or-all' ? `all | 0–${o.max}`
-          : `text, at most ${o.max} characters`,
+            : o.kind === 'id-list' ? `comma-separated graph IDs (up to ${o.max}), or empty`
+            : `text, at most ${o.max} characters`,
     about: o.about,
   }))
 }
@@ -92,6 +94,24 @@ export function resolveComponentOption(component, option, value) {
     if (out !== 'all') {
       if (!/^\d+$/.test(out) || parseInt(out, 10) > o.max) return { ok: false, error: `${key} must be "all" or a whole number 0–${o.max} (got "${raw}").` }
       out = String(parseInt(out, 10))
+    }
+  } else if (o.kind === 'id-list') {
+    const low = raw.toLowerCase()
+    if (!raw || low === 'none' || low === 'ingen') {
+      out = ''
+    } else {
+      const seen = new Set()
+      const ids = []
+      for (const part of raw.split(/[\s,]+/)) {
+        const id = part.trim()
+        if (!id) continue
+        if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(id)) {
+          return { ok: false, error: `${key} contains an invalid graph ID "${id}" (letters, digits, _, ., :, - only).` }
+        }
+        if (!seen.has(id)) { seen.add(id); ids.push(id) }
+      }
+      if (ids.length > o.max) return { ok: false, error: `${key} can list at most ${o.max} graph IDs (got ${ids.length}).` }
+      out = ids.join(',')
     }
   } else {
     // Text lands inside a double-quoted attribute. Markup and control characters are refused rather

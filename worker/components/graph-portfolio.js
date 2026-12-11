@@ -21,6 +21,7 @@
 //        data-categories="0"     (optional — how many category badges a card shows: a number, or "all"; default 0 = none)
 //        data-include="published" (optional — "published" (default) | "public", see below)
 //        data-title=""           (optional — heading above the grid)
+//        data-hidden=""          (optional — comma-separated graph IDs hidden from visitors; Superadmin sees them dimmed with an eye toggle)
 //        data-lang="no"          (optional — "no" | "en", default no)
 //        data-open="modal"       (optional — "modal" (default) | "page" | "self")
 //        data-target="_blank"    (optional — link target for data-open="page", default _blank)
@@ -106,6 +107,7 @@
   'use strict'
 
   var ENDPOINT = 'https://knowledge.vegvisr.org/getknowgraphsummaries'
+  var OPTION_ENDPOINT = 'https://agent.vegvisr.org/component/option'
   var GRAPH_ENDPOINT = 'https://knowledge.vegvisr.org/getknowgraph?id='
   var VIEWER = 'https://www.vegvisr.org/gnew-viewer?graphId='
   var FULLTEXT_URL = 'https://api.vegvisr.org/components/vegvisr-fulltext.js'
@@ -159,6 +161,10 @@
       noPassword: 'Skriv inn passordet.',
       search: 'Søk i tittel og beskrivelse',
       noMatch: 'Ingen treff.',
+      hideCard: 'Skjul artikkel fra porteføljen',
+      showCard: 'Vis artikkel i porteføljen',
+      hiddenBadge: 'Skjult',
+      toggleError: 'Kunne ikke oppdatere synlighet:',
     },
     en: {
       empty: 'No published graphs here yet.',
@@ -189,6 +195,10 @@
       noPassword: 'Enter the password.',
       search: 'Search title and description',
       noMatch: 'No matches.',
+      hideCard: 'Hide article from portfolio',
+      showCard: 'Show article in portfolio',
+      hiddenBadge: 'Hidden',
+      toggleError: 'Could not update visibility:',
     },
   }
 
@@ -257,6 +267,36 @@
     var inc = String(include || '').toLowerCase()
     if (inc === 'public' || inc === 'all') return (rows || []).slice()
     return (rows || []).filter(isPublished)
+  }
+
+  // data-hidden="id1,id2" -> ['id1', 'id2']. De-duplicated, order preserved.
+  function parseHiddenIds (raw) {
+    var out = []
+    String(raw == null ? '' : raw).split(/[\s,]+/).forEach(function (part) {
+      var id = part.trim()
+      if (id && out.indexOf(id) === -1) out.push(id)
+    })
+    return out
+  }
+
+  // Toggle one graph id in or out of a hidden-id list without mutating the input array.
+  function toggleHiddenId (ids, id) {
+    var target = String(id || '').trim()
+    var list = (ids || []).slice()
+    if (!target) return list
+    var i = list.indexOf(target)
+    if (i !== -1) list.splice(i, 1)
+    else list.push(target)
+    return list
+  }
+
+  // Filter out rows whose id is in hiddenIds (for normal visitors).
+  function excludeHiddenRows (rows, hiddenIds) {
+    var hide = hiddenIds || []
+    if (!hide.length) return (rows || []).slice()
+    return (rows || []).filter(function (row) {
+      return row && hide.indexOf(row.id) === -1
+    })
   }
 
   // Merge per-area result sets, first occurrence wins. A graph tagged with two
@@ -930,6 +970,25 @@
       'transition:transform .2s ease,box-shadow .2s ease}',
       '.vgp-card:hover{transform:translateY(-3px);box-shadow:0 8px 22px rgba(0,0,0,.13)}',
       '.vgp-card:focus-visible{outline:2px solid var(--v-primary,currentColor);outline-offset:2px}',
+      '.vgp-card-wrap{position:relative;display:flex;flex-direction:column}',
+      '.vgp-card-wrap .vgp-card{flex:1}',
+      '.vgp-card-wrap.vgp-is-hidden .vgp-card{opacity:.48;border-style:dashed;border-color:rgba(127,127,127,.55)}',
+      '.vgp-card-wrap.vgp-is-hidden:hover .vgp-card{opacity:.78}',
+      '.vgp-eye{position:absolute;top:8px;right:8px;z-index:2;width:34px;height:34px;border-radius:999px;',
+      'border:1px solid rgba(255,255,255,.35);background:rgba(15,23,42,.72);color:#fff;',
+      'display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;',
+      'backdrop-filter:blur(4px);transition:background .15s ease,transform .15s ease,opacity .15s ease}',
+      '.vgp-eye:hover{background:rgba(15,23,42,.92);transform:scale(1.06)}',
+      '.vgp-eye:focus-visible{outline:2px solid var(--v-primary,#2a9d8f);outline-offset:2px}',
+      '.vgp-eye[aria-pressed="true"]{background:rgba(180,35,24,.88);border-color:rgba(255,255,255,.45)}',
+      '.vgp-eye[disabled]{opacity:.55;cursor:wait;transform:none}',
+      '.vgp-eye svg{width:18px;height:18px;display:block}',
+      '.vgp-hidden-pill{position:absolute;top:10px;left:10px;z-index:2;padding:.22rem .55rem;border-radius:999px;',
+      'background:rgba(180,35,24,.88);color:#fff;font-family:inherit;font-size:.72rem;font-weight:600;',
+      'letter-spacing:.02em;pointer-events:none}',
+      '.vgp-hidden-pill[hidden]{display:none}',
+      '.vgp-admin-err{margin:0 0 .85rem;padding:.6rem .85rem;border-radius:8px;background:rgba(192,57,43,.1);',
+      'border:1px solid rgba(192,57,43,.35);color:#c0392b;font-family:inherit;font-size:.86rem}',
       '.vgp-thumb{position:relative;aspect-ratio:16/9;overflow:hidden;display:flex;align-items:center;justify-content:center}',
       '.vgp-thumb img{width:100%;height:100%;object-fit:cover;display:block}',
       '.vgp-mono{font:700 2rem/1 inherit;color:rgba(255,255,255,.92);letter-spacing:.04em}',
@@ -1132,6 +1191,50 @@
     return tok ? { 'X-API-Token': tok } : {}
   }
 
+  // Signed-in Superadmin session from <vegvisr-auth> (localStorage.vegvisr_user).
+  // Returns { token, email } when role is Superadmin and a token is present, else null.
+  function superadminAuth () {
+    var raw = ''
+    try { raw = window.localStorage.getItem('vegvisr_user') || window.localStorage.getItem('user') || '' } catch (e) { return null }
+    if (!raw || raw.charAt(0) !== '{') return null
+    var rec = null
+    try { rec = JSON.parse(raw) } catch (e) { return null }
+    if (!rec || typeof rec !== 'object') return null
+    var role = String(rec.role || rec.Role || '').trim().toLowerCase()
+    if (role !== 'superadmin') return null
+    var tok = String(rec.token || rec.emailVerificationToken || rec.apiToken || '').trim()
+    if (!tok || tok === 'null' || tok === 'undefined') return null
+    return { token: tok, email: String(rec.email || '').trim() }
+  }
+
+  // Eye / eye-off SVG built with DOM APIs (never innerHTML).
+  function eyeSvg (isHidden) {
+    var ns = 'http://www.w3.org/2000/svg'
+    var svg = document.createElementNS(ns, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.setAttribute('stroke-width', '2')
+    svg.setAttribute('stroke-linecap', 'round')
+    svg.setAttribute('stroke-linejoin', 'round')
+    svg.setAttribute('aria-hidden', 'true')
+    function add (tag, attrs) {
+      var el = document.createElementNS(ns, tag)
+      for (var k in attrs) el.setAttribute(k, attrs[k])
+      svg.appendChild(el)
+    }
+    if (isHidden) {
+      add('path', { d: 'M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94' })
+      add('path', { d: 'M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19' })
+      add('path', { d: 'M14.12 14.12a3 3 0 1 1-4.24-4.24' })
+      add('line', { x1: '1', y1: '1', x2: '23', y2: '23' })
+    } else {
+      add('path', { d: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z' })
+      add('circle', { cx: '12', cy: '12', r: '3' })
+    }
+    return svg
+  }
+
   // World mode lists one set; a meta-area attribute narrows it here, not on the server.
   function inAreas (row, areas) {
     if (!areas.length) return true
@@ -1267,7 +1370,36 @@
     }
     body.appendChild(meta)
     a.appendChild(body)
-    return a
+    if (!opts.onToggleHidden) return a
+
+    // Superadmin eye toggle lives as a sibling of the card <button>/<a> inside a wrapper,
+    // so there is never a nested interactive <button> inside <button>/<a>.
+    var wrap = document.createElement('div')
+    wrap.className = 'vgp-card-wrap'
+    var isHidden = !!(opts.isHidden && opts.isHidden(card.id))
+    if (isHidden) wrap.classList.add('vgp-is-hidden')
+    wrap.appendChild(a)
+
+    var pill = document.createElement('span')
+    pill.className = 'vgp-hidden-pill'
+    pill.textContent = opts.t.hiddenBadge
+    if (!isHidden) pill.setAttribute('hidden', '')
+    wrap.appendChild(pill)
+
+    var btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'vgp-eye'
+    btn.setAttribute('aria-pressed', isHidden ? 'true' : 'false')
+    var label = isHidden ? opts.t.showCard : opts.t.hideCard
+    btn.setAttribute('aria-label', label)
+    btn.title = label
+    btn.appendChild(eyeSvg(isHidden))
+    btn.addEventListener('click', function (ev) {
+      ev.stopPropagation()
+      opts.onToggleHidden(card.id, { wrap: wrap, btn: btn, pill: pill })
+    })
+    wrap.appendChild(btn)
+    return wrap
   }
 
   function renderGrid (host, rows, opts, root, emptyText) {
@@ -2354,7 +2486,89 @@
     var open = (root.getAttribute('data-open') || 'modal').trim().toLowerCase()
     if (open !== 'page' && open !== 'self') open = 'modal'
     var shareUrl = (root.getAttribute('data-share-url') || '').trim()
-    var opts = { lang: lang, t: t, viewer: viewer, target: target, limit: limit, descMax: DESC_MAX, open: open, shareUrl: shareUrl, headers: headers, world: world, badges: badges, categories: categories }
+    var hiddenIds = parseHiddenIds(root.getAttribute('data-hidden') || '')
+    var admin = superadminAuth()
+    var adminErrEl = null
+    var toggleBusy = false
+    function showAdminError (msg) {
+      if (!adminErrEl) {
+        adminErrEl = document.createElement('div')
+        adminErrEl.className = 'vgp-admin-err'
+        adminErrEl.setAttribute('role', 'alert')
+        root.insertBefore(adminErrEl, root.firstChild)
+      }
+      adminErrEl.textContent = t.toggleError + ' ' + msg
+    }
+    function clearAdminError () {
+      if (adminErrEl && adminErrEl.parentNode) adminErrEl.parentNode.removeChild(adminErrEl)
+      adminErrEl = null
+    }
+    function applyEyeUi (ui, nowHidden) {
+      if (nowHidden) {
+        ui.wrap.classList.add('vgp-is-hidden')
+        ui.pill.removeAttribute('hidden')
+      } else {
+        ui.wrap.classList.remove('vgp-is-hidden')
+        ui.pill.setAttribute('hidden', '')
+      }
+      var lbl = nowHidden ? t.showCard : t.hideCard
+      ui.btn.setAttribute('aria-pressed', nowHidden ? 'true' : 'false')
+      ui.btn.setAttribute('aria-label', lbl)
+      ui.btn.title = lbl
+      ui.btn.textContent = ''
+      ui.btn.appendChild(eyeSvg(nowHidden))
+    }
+    var onToggleHidden = admin ? function (cardId, ui) {
+      if (toggleBusy) return
+      var currentAdmin = superadminAuth()
+      if (!currentAdmin) return
+      toggleBusy = true
+      ui.btn.disabled = true
+      clearAdminError()
+      var nextIds = toggleHiddenId(hiddenIds, cardId)
+      var nextValue = nextIds.join(',')
+      var allGrids = document.querySelectorAll('[data-vegvisr-portfolio]')
+      var idx = Array.prototype.indexOf.call(allGrids, root) + 1
+      var payload = {
+        host: window.location.hostname,
+        component: 'graph-portfolio',
+        option: 'hidden',
+        value: nextValue,
+      }
+      if (allGrids.length > 1 && idx > 0) payload.instance = idx
+      fetch(OPTION_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Token': currentAdmin.token,
+        },
+        body: JSON.stringify(payload),
+      }).then(function (r) {
+        return r.json().catch(function () { return {} }).then(function (data) {
+          if (!r.ok || data.success === false) {
+            throw new Error(data.error || ('HTTP ' + r.status))
+          }
+          return data
+        })
+      }).then(function () {
+        hiddenIds = nextIds
+        root.setAttribute('data-hidden', nextValue)
+        applyEyeUi(ui, hiddenIds.indexOf(cardId) !== -1)
+        log('hidden updated on ' + payload.host + ': ' + (nextValue || '(none)'))
+      }).catch(function (err) {
+        console.error('[graph-portfolio] toggle hidden failed:', err)
+        showAdminError(err && err.message ? err.message : String(err))
+      }).then(function () {
+        toggleBusy = false
+        ui.btn.disabled = false
+      })
+    } : null
+    var opts = {
+      lang: lang, t: t, viewer: viewer, target: target, limit: limit, descMax: DESC_MAX,
+      open: open, shareUrl: shareUrl, headers: headers, world: world, badges: badges, categories: categories,
+      isHidden: admin ? function (id) { return hiddenIds.indexOf(id) !== -1 } : null,
+      onToggleHidden: onToggleHidden,
+    }
 
     injectStyle()
     root.classList.add('vgp')
@@ -2436,6 +2650,7 @@
         return areas.every(function (area) { return tags.indexOf(area.toUpperCase()) !== -1 })
       })
       var rows = sortRows(visibleRows(fetched, include), sort)
+      if (!admin && hiddenIds.length) rows = excludeHiddenRows(rows, hiddenIds)
       // Concatenated, not a %s format string: the message is read back through
       // consoles that print the arguments after the template instead of into it.
       log('showing ' + rows.length + ' of ' + fetched.length + ' fetched row(s) (include=' +
@@ -2513,6 +2728,7 @@
     log('mounting', nodes.length, 'portfolio grid(s)')
     Array.prototype.forEach.call(nodes, function (n) {
       n.__vgpToken = worldToken(n)
+      n.__vgpAdmin = !!(superadminAuth())
       mount(n)
     })
   }
@@ -2523,19 +2739,21 @@
     return tokenHeaders(n.getAttribute('data-token-from'))['X-API-Token'] || ''
   }
 
-  // A World-mode grid reads its token once, when it mounts. <vegvisr-auth> signs the
-  // visitor in AFTER that (magic link, or its own session check) and announces it with
-  // 'vegvisr-auth-changed'; without this the grid kept the 401 it got before sign-in
-  // until the page was reloaded. Remount only a grid whose token actually changed —
-  // the event also fires on every page load with no change in who is signed in.
+  // A World-mode grid reads its token once, when it mounts, and any grid checks Superadmin
+  // once when it mounts. <vegvisr-auth> signs the visitor in AFTER that (magic link, or its
+  // own session check) and announces it with 'vegvisr-auth-changed'; remount any grid whose
+  // World token OR Superadmin status actually changed so eye toggles appear immediately.
   function remountOnAuthChange () {
-    var nodes = document.querySelectorAll('[data-vegvisr-portfolio][data-world]')
+    var nodes = document.querySelectorAll('[data-vegvisr-portfolio]')
+    var isAdmin = !!(superadminAuth())
     Array.prototype.forEach.call(nodes, function (n) {
       var tok = worldToken(n)
       // Not mounted yet (the event can fire before DOMContentLoaded): mountAll reads it.
-      if (n.__vgpToken === undefined || tok === n.__vgpToken) return
+      if (n.__vgpToken === undefined) return
+      if (tok === n.__vgpToken && isAdmin === n.__vgpAdmin) return
       n.__vgpToken = tok
-      log('sign-in changed, reloading the World grid')
+      n.__vgpAdmin = isAdmin
+      log('sign-in changed, reloading the portfolio grid')
       mount(n)
     })
   }

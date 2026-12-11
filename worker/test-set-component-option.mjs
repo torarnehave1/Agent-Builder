@@ -75,6 +75,13 @@ check('limit is a whole number in range', resolveComponentOption('graph-portfoli
 check('a title cannot carry markup or break out of the attribute',
   !resolveComponentOption('graph-portfolio', 'title', 'x"><script>').ok && !resolveComponentOption('graph-portfolio', 'title', 'a<b').ok &&
   resolveComponentOption('graph-portfolio', 'title', 'Samtaler & notater').value === 'Samtaler &amp; notater')
+check('hidden: comma/space-separated graph IDs, de-duplicated, empty/none/ingen clears, markup refused',
+  resolveComponentOption('graph-portfolio', 'hidden', 'graph_1, graph_2, graph_1').value === 'graph_1,graph_2' &&
+  resolveComponentOption('graph-portfolio', 'hidden', '').value === '' &&
+  resolveComponentOption('graph-portfolio', 'hidden', 'none').value === '' &&
+  resolveComponentOption('graph-portfolio', 'hidden', 'ingen').value === '' &&
+  !resolveComponentOption('graph-portfolio', 'hidden', 'graph_1"><script>').ok &&
+  !resolveComponentOption('graph-portfolio', 'hidden', 'a/b').ok)
 
 // ── 2. The transform ───────────────────────────────────────────────────────────────────────
 const PAGE = `<!DOCTYPE html>
