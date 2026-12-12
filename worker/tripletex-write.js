@@ -22,7 +22,7 @@ import { CONNECTORS, getAccessToken, mcpSession } from './connectors.js'
 export const TRIPLETEX_WRITE_TOOLS = ['execute_order', 'invoice_order', 'send_invoice']
 export const APPROVAL_TTL_MS = 30 * 60_000
 
-const YES = /\b(ja|jepp|jo|yes|ok|okay|godkjenn\w*|godtatt|bekreft\w*|kjør|gjør det|send den|send det|lag den|lag det|go|approved?|confirm\w*)\b/i
+const YES = /\b(ja|jepp|jo|yes|ok|okay|godkjenn\w*|godtatt|bekreft\w*|publiser\w*|kjør|gjør det|send den|send det|lag den|lag det|go|approved?|confirm\w*|publish)\b/i
 const NO = /\b(nei|no|ikke|ikkje|avbryt|stopp|vent|cancel|stop|don'?t|wait)\b/i
 
 /** The person's message in this turn reads as a yes and not as a no. */

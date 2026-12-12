@@ -30,6 +30,7 @@ import { executeTool } from './tool-executors.js'
 import { getGithubConnection } from './github.js'
 import { DROPBOX_TO_PORTFOLIO, dropboxRule, dropboxToPortfolio } from './dropbox-import.js'
 import { TRIPLETEX_WRITE, tripletexWriteRule, runTripletexWrite } from './tripletex-write.js'
+import { BLOTATO_WRITE, blotatoWriteRule, runBlotatoWrite } from './blotato-write.js'
 
 export const RULES_META_AREA = '#CHAT-REGLER'
 const MCP_URL = 'https://knowledge.vegvisr.org/mcp'
@@ -440,6 +441,13 @@ async function runDirectCalls(env, token, blocks, send, userId, messages = [], e
       results.push({ type: 'tool_result', tool_use_id: b.id, content: r.text.slice(0, 120000), ...(r.ok ? {} : { is_error: true }) })
       continue
     }
+    if (name === BLOTATO_WRITE.name) {
+      let r
+      try { r = await runBlotatoWrite(env, { userId, sessionId: turn.sessionId, turnId: turn.turnId, userText: turn.userText }, b.input || {}) } catch (err) { r = { ok: false, text: `Nothing was done: ${err?.message || String(err)}` } }
+      send('tool_result', { callId: b.id, tool: 'Blotato: ' + String(b.input?.action || 'write'), success: r.ok, summary: r.text.split('\n')[0].slice(0, 240), result: r.text.slice(0, 200000) })
+      results.push({ type: 'tool_result', tool_use_id: b.id, content: r.text.slice(0, 120000), ...(r.ok ? {} : { is_error: true }) })
+      continue
+    }
     if (name === 'save_message_text') { results.push(await runSaveMessageText(env, token, b, send, messages)); continue }
     if (name === DROPBOX_TO_PORTFOLIO.name) {
       let r
@@ -579,6 +587,8 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
     const hasDropbox = conn.active.some((c) => c.id === 'dropbox')
     // Tripletex orders and invoices (2026-12-04): written here, after the person's yes — tripletex-write.js.
     const hasTripletex = conn.active.some((c) => c.id === 'tripletex')
+    // Blotato social posting and media uploads (2026-12-12): written here, after the person's yes — blotato-write.js.
+    const hasBlotato = conn.active.some((c) => c.id === 'blotato')
     // One id per message the person sends: a plan made in this turn cannot be approved in it.
     const turnId = crypto.randomUUID()
     const serverLabel = new Map(conn.active.map((c) => [c.serverName, c.label]))
@@ -656,7 +666,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
               output_config: { effort: 'medium' },
               cache_control: { type: 'ephemeral' },
               system: [
-                { type: 'text', text: SYSTEM + catalogBlock(tools) + connectorCatalogBlock(conn) + (browser.connected ? BROWSER_RULE + (auth.role === 'Superadmin' ? NOTEBOOK_RULE : '') : '') + (github ? githubRule(github) : '') + (hasDropbox ? dropboxRule : '') + (hasTripletex ? tripletexWriteRule : '') + rulesBlock(rules) },
+                { type: 'text', text: SYSTEM + catalogBlock(tools) + connectorCatalogBlock(conn) + (browser.connected ? BROWSER_RULE + (auth.role === 'Superadmin' ? NOTEBOOK_RULE : '') : '') + (github ? githubRule(github) : '') + (hasDropbox ? dropboxRule : '') + (hasTripletex ? tripletexWriteRule : '') + (hasBlotato ? blotatoWriteRule : '') + rulesBlock(rules) },
                 // A cache breakpoint of its own: the system prompt and tools stay cached when a summary replaces the conversation.
                 { type: 'text', text: `Today is ${today} (UTC). The signed-in person is ${auth.email || auth.userId}.`, cache_control: { type: 'ephemeral' } },
               ],
@@ -673,6 +683,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
                 ...(github ? GITHUB_TOOLS : []),
                 ...(hasDropbox ? [DROPBOX_TO_PORTFOLIO] : []),
                 ...(hasTripletex ? [TRIPLETEX_WRITE] : []),
+                ...(hasBlotato ? [BLOTATO_WRITE] : []),
               ],
               messages,
             })
