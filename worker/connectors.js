@@ -67,6 +67,18 @@ export const CONNECTORS = {
     scopes: [],
     superadminOnly: true,
   },
+  // Blotato MCP (2026-12-12): social media publishing & account management at https://mcp.blotato.com/mcp.
+  // Supports both OAuth 2.1 (Supabase DCR + PKCE S256) and API key (Authorization: Bearer <key>).
+  // Probe phase: Superadmin only until /connectors/tools?connector=blotato verifies its tools & annotations.
+  blotato: {
+    id: 'blotato',
+    label: 'Blotato',
+    serverName: 'blotato',
+    mcpUrl: 'https://mcp.blotato.com/mcp',
+    scopes: ['openid', 'email', 'offline_access'],
+    supportsApiKey: true,
+    superadminOnly: true,
+  },
 }
 
 /** Who may see and connect a connector. superadminOnly = probe phase. */
@@ -359,6 +371,34 @@ export async function finishConnect(env, params, deps = {}) {
   return { ...out, accountLabel: label, userId: pending.user_id }
 }
 
+/** Connect a service that accepts a static API key as Bearer token (e.g. Blotato). */
+export async function connectWithApiKey(env, userId, connectorId, apiKey, deps = {}, { role = null } = {}) {
+  const fetchFn = deps.fetch || fetch
+  const connector = CONNECTORS[connectorId]
+  if (!connectorVisible(connector, role)) throw new ConnectorError(`Unknown connector "${connectorId}".`, 'unknown')
+  if (!connector.supportsApiKey) throw new ConnectorError(`${connector.label} does not support API key connections.`, 'invalid_input')
+  const key = String(apiKey || '').trim()
+  if (!key) throw new ConnectorError('API key is required.', 'invalid_input')
+  await ensureTables(env.DB)
+  const tools = await listServerTools(fetchFn, connector.mcpUrl, key)
+  let label = null
+  if (connector.whoAmITool) {
+    try {
+      const r = await mcpSession(fetchFn, connector.mcpUrl, key, (call) => call('tools/call', { name: connector.whoAmITool, arguments: {} }))
+      label = accountLabelFrom(r)
+    } catch (e) { console.error(`[connectors] ${connector.id} who_am_i failed`, e?.message || e) }
+  }
+  await saveTokens(env, userId, connector.id, { access_token: key, refresh_token: null, expires_at: null, scope: 'api_key' }, label)
+  forgetTools(userId, connector.id)
+  return {
+    connectorId: connector.id,
+    connected: true,
+    accountLabel: label,
+    toolCount: tools.length,
+    readOnlyCount: readOnlyTools(tools).length,
+  }
+}
+
 /** An e-mail address in a who_am_i answer, else nothing. */
 export function accountLabelFrom(result) {
   const text = [
@@ -426,6 +466,7 @@ export async function listConnections(env, userId, { role = null } = {}) {
       id: c.id,
       label: c.label,
       readOnly: true,
+      ...(c.supportsApiKey ? { supportsApiKey: true } : {}),
       connected: !!r && r.status === 'ok',
       status: r ? r.status : 'none',
       accountLabel: r?.account_label || null,
@@ -443,7 +484,9 @@ export async function disconnect(env, userId, connectorId, deps = {}) {
   const connector = CONNECTORS[connectorId]
   let revoked = false
   try {
-    const client = connector ? await env.DB.prepare('SELECT * FROM mcp_connector_clients WHERE connector_id = ?').bind(connectorId).first() : null
+    const stored = await unseal(env, row).catch(() => null)
+    const isApiKey = stored?.scope === 'api_key'
+    const client = !isApiKey && connector ? await env.DB.prepare('SELECT * FROM mcp_connector_clients WHERE connector_id = ?').bind(connectorId).first() : null
     if (client?.revocation_endpoint) {
       if (connector.revoke === 'bearer') {
         // A fresh access token (refreshed if it ran out); an expired connection has none, and its

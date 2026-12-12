@@ -27,7 +27,7 @@ import { routeAgentRequest } from 'agents'
 import { VegvisrAgent } from './agent.js'
 import { buildFancyElement, buildSectionElement, buildWNoteElement, buildQuoteElement, buildHeaderImage, buildLeftsideImage, buildRightsideImage, buildYoutubeEmbed, extractYoutubeVideoId, imgixUrl, askGemmaSlot, sanitizeTitle } from './element-builders.js'
 import { buildCorsHeaders, applyCorsHeaders, resolveAuthorizedCaller, resolveAuthorizedCallerWithCredentials } from './auth.js'
-import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, listConnections, describeServerTools, startConnect, finishConnect, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
+import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, listConnections, describeServerTools, startConnect, finishConnect, connectWithApiKey, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
 import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js'
 import { handleConverse, handleConverseTurns, handleConverseUsage } from './converse.js'
 import { isEngine, transcribePieceCloudflare } from './server-transcribe.js'
@@ -821,6 +821,22 @@ export default {
           back.searchParams.set('connectError', String(err?.message || 'The connection failed.').slice(0, 300))
         }
         return Response.redirect(back.toString(), 302)
+      }
+
+      if (pathname === '/connectors/api-key' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        const auth = body.authToken
+          ? await resolveAuthorizedCallerWithCredentials({ authToken: body.authToken }, env)
+          : await resolveAuthorizedCaller(request, env)
+        if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: corsHeaders })
+        try {
+          const r = await connectWithApiKey(env, auth.userId, String(body.connector || ''), String(body.apiKey || ''), {}, { role: auth.role })
+          return new Response(JSON.stringify({ success: true, ...r }), { headers: corsHeaders })
+        } catch (err) {
+          console.error('[/connectors/api-key] failed', err?.message || err)
+          const status = err?.code === 'unknown' ? 404 : err?.code === 'invalid_input' ? 400 : err?.code === 'unauthorized' ? 401 : 502
+          return new Response(JSON.stringify({ error: err?.message || String(err), code: err?.code }), { status, headers: corsHeaders })
+        }
       }
 
       if (pathname === '/connectors/disconnect' && request.method === 'POST') {

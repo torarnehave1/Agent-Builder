@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import {
-  CONNECTORS, startConnect, finishConnect, getAccessToken, listConnections, disconnect,
+  CONNECTORS, startConnect, finishConnect, connectWithApiKey, getAccessToken, listConnections, disconnect,
   loadActiveConnectors, connectorServers, connectorToolsets, connectorCatalogBlock,
   parseSse, readOnlyTools, safeReturnTo, b64url, accountLabelFrom, connectorVisible,
 } from './connectors.js'
@@ -298,6 +298,53 @@ assert.equal(a[0].type, 'thinking', 'thinking stays first')
   const u = new URL((await startConnect(env, 'user-1', 'dropbox', null, deps)).authorizeUrl)
   assert.equal(u.searchParams.has('scope'), false, 'no scope parameter when none are asked for')
   CONNECTORS.dropbox.scopes = saved
+}
+
+// ── Blotato MCP (2026-12-12): Superadmin probe phase + API key connect ──
+{
+  assert.equal(connectorVisible(CONNECTORS.blotato, null), false, 'a normal user does not see Blotato')
+  assert.equal(connectorVisible(CONNECTORS.blotato, 'Superadmin'), true, 'Superadmin sees Blotato')
+  assert.equal(CONNECTORS.blotato.supportsApiKey, true, 'Blotato supports API key')
+  const blotatoFetch = async (url, init = {}) => {
+    assert.equal(String(url), 'https://mcp.blotato.com/mcp')
+    const auth = init.headers?.Authorization || ''
+    if (auth !== 'Bearer blotato-test-key') return new Response('Unauthorized', { status: 401 })
+    const msg = JSON.parse(init.body || '{}')
+    if (msg.method === 'initialize') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {} } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'mcp-session-id': 'blotato-sess-1' },
+      })
+    }
+    if (!msg.id) return new Response(null, { status: 202 })
+    if (msg.method === 'tools/list') {
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          tools: [
+            { name: 'blotato_list_accounts', description: 'List connected social accounts.', annotations: { readOnlyHint: true } },
+            { name: 'blotato_create_post', description: 'Publish a social post.', annotations: { readOnlyHint: false } },
+          ],
+        },
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(null, { status: 204 })
+  }
+  const blotatoDeps = { fetch: blotatoFetch, now: () => 1_700_000_000_000 }
+  await assert.rejects(connectWithApiKey(env, 'user-1', 'blotato', 'blotato-test-key', blotatoDeps), /Unknown connector/, 'normal user cannot connect Blotato')
+  await assert.rejects(connectWithApiKey(env, 'user-1', 'blotato', 'bad-key', blotatoDeps, { role: 'Superadmin' }), (e) => e.code === 'unauthorized', 'bad key rejected')
+  const connected = await connectWithApiKey(env, 'user-1', 'blotato', 'blotato-test-key', blotatoDeps, { role: 'Superadmin' })
+  assert.equal(connected.connected, true)
+  assert.equal(connected.toolCount, 2)
+  assert.equal(connected.readOnlyCount, 1)
+  const listed = (await listConnections(env, 'user-1', { role: 'Superadmin' })).find((c) => c.id === 'blotato')
+  assert.equal(listed.connected, true)
+  assert.equal(listed.supportsApiKey, true)
+  assert.equal(await getAccessToken(env, 'user-1', 'blotato', blotatoDeps), 'blotato-test-key')
+  const disc = await disconnect(env, 'user-1', 'blotato', blotatoDeps)
+  assert.equal(disc.removed, true)
+  assert.equal(disc.revoked, false)
 }
 
 console.log('test-connectors: all passed')
