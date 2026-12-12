@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { TRANSCRIBE_ENGINES, getStoredTranscribeEngine, storeTranscribeEngine, type TranscribeEngine } from '../lib/transcribeEngine';
+import { useEffect, useState } from 'react';
+import { TRANSCRIBE_ENGINES, fetchRemoteTranscribeEngine, getStoredTranscribeEngine, storeTranscribeEngine, type TranscribeEngine } from '../lib/transcribeEngine';
 /* eslint-disable react-refresh/only-export-components */
 const MODELS = [
   {
@@ -266,6 +266,13 @@ interface Props {
 export default function ModelSettings({ model, onChange, resolvedTheme = 'dark' }: Props) {
   const isLight = resolvedTheme === 'light';
   const [engine, setEngine] = useState<TranscribeEngine>(getStoredTranscribeEngine);
+  useEffect(() => {
+    let alive = true;
+    void fetchRemoteTranscribeEngine().then((remote) => {
+      if (alive && remote) setEngine(remote);
+    });
+    return () => { alive = false; };
+  }, []);
   const pickEngine = (id: TranscribeEngine) => { storeTranscribeEngine(id); setEngine(id); };
   const handleChange = (id: string) => {
     try {

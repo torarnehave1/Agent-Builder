@@ -16,6 +16,19 @@ export const TRANSCRIBE_ENGINES: { id: TranscribeEngine; name: string; badge: st
 const DEFAULT_ENGINE: TranscribeEngine = 'gpt-transcribe';
 const KEY = 'agent_builder_transcribe_engine';
 const AGENT_API = 'https://agent.vegvisr.org';
+const TRANSCRIBE_PREF_ENDPOINT = 'https://openai.vegvisr.org/preferences/transcribe-engine';
+
+function readStoredToken(): string | null {
+  try {
+    const raw = localStorage.getItem('user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const t = parsed?.emailVerificationToken;
+    return typeof t === 'string' && t.trim() ? t.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 export function getStoredTranscribeEngine(): TranscribeEngine {
   try {
@@ -30,6 +43,32 @@ export function storeTranscribeEngine(id: TranscribeEngine) {
   try {
     localStorage.setItem(KEY, id);
   } catch { /* ignore */ }
+  const token = readStoredToken();
+  if (!token) return;
+  void fetch(TRANSCRIBE_PREF_ENDPOINT, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'X-API-Token': token },
+    body: JSON.stringify({ engine: id }),
+  }).catch(() => { /* best-effort remote sync */ });
+}
+
+export async function fetchRemoteTranscribeEngine(): Promise<TranscribeEngine | null> {
+  const token = readStoredToken();
+  if (!token) return null;
+  try {
+    const res = await fetch(TRANSCRIBE_PREF_ENDPOINT, {
+      headers: { 'X-API-Token': token },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as { engine?: string; isDefault?: boolean } | null;
+    if (!data?.engine || data.isDefault) return null;
+    if (!TRANSCRIBE_ENGINES.some((e) => e.id === data.engine)) return null;
+    const engine = data.engine as TranscribeEngine;
+    try { localStorage.setItem(KEY, engine); } catch { /* ignore */ }
+    return engine;
+  } catch {
+    return null;
+  }
 }
 
 /** The model name openai-worker /audio is given for the OpenAI / Azure EU picks. */
