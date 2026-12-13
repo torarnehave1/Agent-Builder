@@ -7846,6 +7846,14 @@ async function executeDeployWorldProxy(input, env) {
   if (!env.WORLD_TEMPLATES) return { success: false, error: 'WORLD_TEMPLATES KV is not bound on agent-worker.' }
   const script = await env.WORLD_TEMPLATES.get('template:brand-proxy')
   if (!script) return { success: false, error: 'Brand-proxy script not found in WORLD_TEMPLATES (key "template:brand-proxy").' }
+  const REQUIRED_WORLD_PROXY_MARKERS = ['BRAND_CONFIG', '/branding.json', 'appOrigins', '/__html/publish', '/__seo/publish', 'DEFAULT_ORIGIN']
+  const missingMarkers = REQUIRED_WORLD_PROXY_MARKERS.filter((m) => !script.includes(m))
+  if (missingMarkers.length) {
+    return {
+      success: false,
+      error: `Refusing to deploy: WORLD_TEMPLATES "template:brand-proxy" is missing required World-proxy markers (${missingMarkers.join(', ')}). It may have been overwritten with the platform brand-worker. Restore it from worker/templates/brand-proxy.reference.js via worker/scripts/push-brand-proxy-template.mjs first.`,
+    }
+  }
   // The proxy must hold the secret publish_html_node SIGNS with for this World: the per-World
   // secret when one exists (set_world_publish_secret), else the legacy global. Stamping the global
   // one unconditionally broke every publish to sodesign.no after a forced redeploy (2026-10-27:
