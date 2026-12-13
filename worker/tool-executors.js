@@ -2975,12 +2975,25 @@ async function probeHostRoutes(host) {
 // is the founder of the World this host belongs to and has changed one listed attribute — that
 // executor may republish the page to the host it is already on. Everything else stays Superadmin.
 async function executePublishHtmlNode(input, env, internal) {
-  const founder = internal && internal.worldFounder && internal.worldFounder.email ? internal.worldFounder : null
-  const gate = founder
+  let founder = internal && internal.worldFounder && internal.worldFounder.email ? internal.worldFounder : null
+  let gate = founder
     ? { ok: true, email: founder.email, userId: founder.userId || null }
     : await resolveSuperadminCaller(input, env, 'publish an html-node')
+  if (!gate.ok && env.DB) {
+    const callerEmail = String(input.authContext?.email || '').trim().toLowerCase()
+    const targetHost = String(input.host || '').trim().toLowerCase()
+    if (callerEmail && targetHost) {
+      const owns = await env.DB.prepare(
+        "SELECT domain FROM world_founders WHERE (lower(founder_email) = ?1 OR lower(account_holder_email) = ?1) AND (lower(domain) = ?2 OR ?2 LIKE '%.' || lower(domain)) LIMIT 1"
+      ).bind(callerEmail, targetHost).first().catch(() => null)
+      if (owns) {
+        founder = { email: callerEmail, userId: input.authContext?.userId || input.userId || null }
+        gate = { ok: true, email: founder.email, userId: founder.userId }
+      }
+    }
+  }
   if (!gate.ok) return { success: false, error: gate.error }
-  // A founder's republish can never name a new host or override the wrong-host guard.
+  // A founder's publish can never override the wrong-host guard or inject proxy_url.
   if (founder) input = { ...input, force: false, proxy_url: undefined, gate: undefined, version_pill: undefined }
 
   const host = String(input.host || '').trim().toLowerCase()
@@ -3365,7 +3378,17 @@ async function resolveSuperadminCaller(input, env, action) {
 const PLATFORM_SUBDOMAIN_ZONES = ['norsegong.com', 'xyzvibe.com', 'vegvisr.org', 'slowyou.training']
 
 async function executeCreateSubdomain(input, env) {
-  const gate = await resolveSuperadminCaller(input, env, 'create a subdomain')
+  const rootDomainCheck = String(input.root_domain || '').trim().toLowerCase()
+  let gate = await resolveSuperadminCaller(input, env, 'create a subdomain')
+  if (!gate.ok && rootDomainCheck && env.DB) {
+    const callerEmail = String(input.authContext?.email || '').trim().toLowerCase()
+    if (callerEmail) {
+      const owns = await env.DB.prepare(
+        'SELECT domain FROM world_founders WHERE lower(domain) = ? AND (lower(founder_email) = ? OR lower(account_holder_email) = ?) LIMIT 1'
+      ).bind(rootDomainCheck, callerEmail, callerEmail).first().catch(() => null)
+      if (owns) gate = { ok: true, email: callerEmail, userId: input.authContext?.userId || input.userId || null }
+    }
+  }
   if (!gate.ok) return { success: false, error: gate.error }
 
   const subdomain = String(input.subdomain || '').trim().toLowerCase()

@@ -3831,6 +3831,34 @@ export default {
         })
       }
 
+      // POST /world/create-subdomain — attach a subdomain to a World's brand proxy (for MCP server).
+      // Auth is the caller's own credential; executeCreateSubdomain enforces Superadmin or World Founder.
+      if (pathname === '/world/create-subdomain' && request.method === 'POST') {
+        const callerAuth = await resolveCallerAuth(request, env)
+        if (!callerAuth.token) {
+          return new Response(JSON.stringify({ error: callerAuth.error }), { status: 401, headers: corsHeaders })
+        }
+        const body = await request.json().catch(() => ({}))
+        const subdomain = String(body.subdomain || '').trim().toLowerCase()
+        const root_domain = String(body.root_domain || body.rootDomain || '').trim().toLowerCase()
+        if (!subdomain || !root_domain) {
+          return new Response(JSON.stringify({ error: 'subdomain and root_domain are required' }), {
+            status: 400, headers: corsHeaders,
+          })
+        }
+        const authContext = await resolveAuthorizedCallerWithCredentials({ authToken: callerAuth.token }, env)
+        const result = await executeTool('create_subdomain', {
+          subdomain,
+          root_domain,
+          userId: callerAuth.userId,
+          authContext,
+        }, env, {})
+        return new Response(JSON.stringify(result), {
+          status: result?.success === false ? 400 : 200,
+          headers: corsHeaders,
+        })
+      }
+
       // POST /component/option — set one listed option of a served component on a live page and
       // republish it (set_component_option, architect 2026-12-06).
       //
