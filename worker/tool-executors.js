@@ -3150,17 +3150,36 @@ async function executePublishHtmlNode(input, env, internal) {
   const publishHeaders = { 'Content-Type': 'application/json', 'X-Publish-Token': publishToken }
   const useBinding = sharedHost && env.BRAND_WORKER && !input.proxy_url
   const proxyUrl = useBinding ? 'brand-worker service binding' : (input.proxy_url || `https://${host}/__html/publish`).trim()
-  let pubRes, pubJson
-  try {
-    pubRes = useBinding
-      ? await env.BRAND_WORKER.fetch('https://brand-worker/__html/publish', { method: 'POST', headers: publishHeaders, body: publishBody })
-      : await fetch(proxyUrl, { method: 'POST', headers: publishHeaders, body: publishBody })
-    pubJson = await pubRes.json().catch(() => null)
-  } catch (e) {
+  // Newly attached Cloudflare custom domains (right after create_subdomain) can return transient
+  // 530/525/526 or TLS fetch errors for ~15-45s while DNS and edge certificates propagate.
+  // Retry automatically so create_subdomain -> publish_html_node succeeds without manual retries.
+  const TRANSIENT_PUBLISH_STATUSES = new Set([502, 503, 520, 521, 522, 523, 524, 525, 526, 530])
+  const retryDelaysMs = useBinding ? [] : [3000, 5000, 7000, 10000, 10000, 10000]
+  let pubRes, pubJson, lastErr
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+    lastErr = null
+    try {
+      pubRes = useBinding
+        ? await env.BRAND_WORKER.fetch('https://brand-worker/__html/publish', { method: 'POST', headers: publishHeaders, body: publishBody })
+        : await fetch(proxyUrl, { method: 'POST', headers: publishHeaders, body: publishBody })
+      pubJson = await pubRes.json().catch(() => null)
+      if (!TRANSIENT_PUBLISH_STATUSES.has(pubRes.status)) break
+    } catch (e) {
+      lastErr = e
+      pubRes = null
+      pubJson = null
+    }
+    if (attempt < retryDelaysMs.length) {
+      const waitMs = retryDelaysMs[attempt]
+      console.log(`[publish_html_node] ${host} not ready (${lastErr ? lastErr.message : "HTTP " + pubRes?.status}), retrying in ${waitMs}ms (attempt ${attempt + 1}/${retryDelaysMs.length})`)
+      await new Promise((r) => setTimeout(r, waitMs))
+    }
+  }
+  if (lastErr) {
     const routeHint = sharedHost
       ? `If ${host} does not route to brand-worker yet, run create_subdomain first.`
       : `If ${host} does not route to the World's brand proxy yet, attach it as a Workers custom domain (deploy_world_proxy for ${host}), or pass proxy_url=https://<brand-proxy>.workers.dev/__html/publish.`
-    return { success: false, error: `Could not reach ${proxyUrl}: ${e.message}. ${routeHint}` }
+    return { success: false, error: `Could not reach ${proxyUrl}: ${lastErr.message}. ${routeHint}` }
   }
   if (!pubRes.ok || !pubJson || !pubJson.ok) {
     const detail = (pubJson && pubJson.error) || `HTTP ${pubRes.status}`
