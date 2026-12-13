@@ -3000,11 +3000,14 @@ async function executePublishHtmlNode(input, env, internal) {
   const slashIdx = rawHostInput.indexOf('/')
   const host = (slashIdx >= 0 ? rawHostInput.slice(0, slashIdx) : rawHostInput).trim().toLowerCase()
   const rawPathInput = String(input.path || (slashIdx >= 0 ? rawHostInput.slice(slashIdx) : '')).trim()
+  const wantUuidPath = String(input.pathMode || '').trim().toLowerCase() === 'uuid' || rawPathInput.toLowerCase() === 'uuid' || rawPathInput.toLowerCase() === 'auto'
   const pagePath = (() => {
+    if (wantUuidPath) return `/p/${crypto.randomUUID().toLowerCase()}`
     if (!rawPathInput || rawPathInput === '/') return ''
     const c = ('/' + rawPathInput.split(/[?#]/)[0].replace(/^\/+/, '').replace(/\/+$/, '').replace(/\/{2,}/g, '/')).toLowerCase()
     return c !== '/' && !c.includes('..') && /^\/[a-z0-9\/_-]+$/.test(c) ? c : ''
   })()
+  const isUuidPath = /^\/p\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pagePath)
   if (!host || !host.includes('.')) {
     return { success: false, error: "host is required — the live target, e.g. 'fonemer.vegvisr.org'. Create it first with create_subdomain if it doesn't exist." }
   }
@@ -3170,6 +3173,17 @@ async function executePublishHtmlNode(input, env, internal) {
     }
     htmlToPublish = injectVersionPill(htmlToPublish, buildVersionPill(versionPill))
   }
+  if (isUuidPath) {
+    const metaTags = [
+      !/<meta\s[^>]*name=["']robots["']/i.test(htmlToPublish) ? '<meta name="robots" content="noindex, nofollow" />' : '',
+      !/<meta\s[^>]*name=["']referrer["']/i.test(htmlToPublish) ? '<meta name="referrer" content="no-referrer" />' : '',
+    ].filter(Boolean).join('')
+    if (metaTags) {
+      htmlToPublish = /<head[^>]*>/i.test(htmlToPublish)
+        ? htmlToPublish.replace(/<head[^>]*>/i, (m) => m + metaTags)
+        : metaTags + htmlToPublish
+    }
+  }
   const publishBody = JSON.stringify({ hostname: host, ...(pagePath ? { path: pagePath } : {}), html: htmlToPublish, overwrite, graphId: input.graphId, nodeId: input.nodeId })
   const publishHeaders = { 'Content-Type': 'application/json', 'X-Publish-Token': publishToken }
   const useBinding = sharedHost && env.BRAND_WORKER && !input.proxy_url
@@ -3334,6 +3348,7 @@ async function executePublishHtmlNode(input, env, internal) {
     nodeId: input.nodeId,
     host,
     path: pagePath || '/',
+    pathMode: isUuidPath ? 'uuid' : (pagePath ? 'slug' : 'root'),
     key: pagePath ? `html:${host}${pagePath}` : `html:${host}`,
     url: `https://${host}${pagePath || '/'}`,
     html_bytes: html.length,
