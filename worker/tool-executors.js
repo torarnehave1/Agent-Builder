@@ -3430,7 +3430,7 @@ async function executeCreateSubdomain(input, env) {
         let sharedAccount = String(env.CF_ACCOUNT_ID || '').trim()
         let sharedToken = env.CF_API_TOKEN
         if (!sharedAccount || !sharedToken) {
-          const ctx = await resolveWorldInfraContext({ ...input, domain: rootDomain }, env)
+          const ctx = await resolveWorldInfraContext({ ...input, domain: rootDomain }, env, { allowWorldFounder: true })
           if (ctx.error) return { success: false, error: ctx.error }
           sharedAccount = String(sharedAccount || ctx.cfAccount || '').trim()
           sharedToken = sharedToken || ctx.cfToken
@@ -3444,7 +3444,7 @@ async function executeCreateSubdomain(input, env) {
         if (!dom.ok) return { success: false, host, world: rootDomain, worker_name: 'brand-worker', error: `Could not attach ${host} to shared brand-worker (${dom.status}): ${dom.detail}`, note: dom.note }
         return { success: true, host, world: rootDomain, worker_name: 'brand-worker', central: true, already_attached: !!dom.alreadyAttached, createdBy: gate.email, message: `${host} is ${dom.alreadyAttached ? 'already' : 'now'} attached to the shared brand-worker. No World-specific Worker was created.` }
       }
-      const ctx = await resolveWorldInfraContext({ ...input, domain: rootDomain }, env)
+      const ctx = await resolveWorldInfraContext({ ...input, domain: rootDomain }, env, { allowWorldFounder: true })
       if (ctx.error) return { success: false, error: ctx.error }
       const stem = rootDomain.split('.')[0]
       // Architect's decision (2026-09-21, option B): when the World's stored token is REFUSED (401/403),
@@ -7181,12 +7181,21 @@ async function executeGetWorldAppInterests(input, env) {
 // Shared by the World infra tools (provision_world_kv / deploy_world_proxy / set_world_route_dns):
 // Superadmin-gate the caller, then resolve the founder's stored Cloudflare account id + API token
 // (set via set_world_credentials). Returns { error } on any failure, else { founderEmail, cfAccount, cfToken }.
-async function resolveWorldInfraContext(input, env) {
+async function resolveWorldInfraContext(input, env, opts = {}) {
   const callerUserId = input.userId
   if (!callerUserId) return { error: 'No user context available — sign in and retry.' }
   const callerProfile = await resolveUserProfile(callerUserId, env)
   const callerRole = (callerProfile?.Role || callerProfile?.role || '').trim()
-  if (callerRole !== 'Superadmin') return { error: 'Superadmin role required for World infrastructure operations.' }
+  if (callerRole !== 'Superadmin') {
+    const reqDomain = String(input.domain || '').trim().toLowerCase()
+    const callerEmail = String(callerProfile?.email || input.authContext?.email || '').trim().toLowerCase()
+    const owns = opts.allowWorldFounder && reqDomain && callerEmail && env.DB
+      ? await env.DB.prepare(
+          'SELECT domain FROM world_founders WHERE lower(domain) = ? AND (lower(founder_email) = ? OR lower(account_holder_email) = ?) LIMIT 1'
+        ).bind(reqDomain, callerEmail, callerEmail).first().catch(() => null)
+      : null
+    if (!owns) return { error: 'Superadmin role required for World infrastructure operations.' }
+  }
 
   const domain = (input.domain || '').trim().toLowerCase()
   let founderEmail = (input.founder_email || '').trim().toLowerCase()
