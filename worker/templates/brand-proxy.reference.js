@@ -172,17 +172,26 @@ export default {
       }
 
       const hostname = String(payload?.hostname || '').trim().toLowerCase();
+      const rawPath = String(payload?.path || '').trim();
+      const pagePath = (() => {
+        if (!rawPath || rawPath === '/') return '';
+        const c = ('/' + rawPath.split(/[?#]/)[0].replace(/^\/+/, '').replace(/\/+$/, '').replace(/\/{2,}/g, '/')).toLowerCase();
+        return c !== '/' && !c.includes('..') && /^\/[a-z0-9/_-]+$/.test(c) ? c : '';
+      })();
       const html = String(payload?.html || '');
       const overwrite = Boolean(payload?.overwrite);
       if (!hostname || !html) {
         return jsonResponse({ ok: false, error: 'hostname and html are required' }, 400);
       }
+      if (rawPath && rawPath !== '/' && !pagePath) {
+        return jsonResponse({ ok: false, error: 'Invalid path (use letters, digits, hyphens, underscores, slashes)' }, 400);
+      }
 
-      const key = `html:${hostname}`;
+      const key = pagePath ? `html:${hostname}${pagePath}` : `html:${hostname}`;
       const existing = await env.HTML_PAGES.get(key);
       if (existing && !overwrite) {
         return jsonResponse(
-          { ok: false, error: 'Content already exists', exists: true, hostname },
+          { ok: false, error: 'Content already exists', exists: true, hostname, path: pagePath || '/' },
           409,
         );
       }
@@ -199,9 +208,9 @@ export default {
         if (nodeMatch) nodeId = nodeMatch[1];
       }
       await env.HTML_PAGES.put(key, html, {
-        metadata: { graphId, nodeId, publishedAt: new Date().toISOString(), publishedBy: claims.uid || null }
+        metadata: { graphId, nodeId, path: pagePath || '/', publishedAt: new Date().toISOString(), publishedBy: claims.uid || null }
       });
-      return jsonResponse({ ok: true, hostname });
+      return jsonResponse({ ok: true, hostname, path: pagePath || '/' });
     }
 
     if (url.pathname === '/__html/check') {
@@ -219,9 +228,16 @@ export default {
       if (!hostname) {
         return jsonResponse({ ok: false, error: 'hostname is required' }, 400);
       }
+      const rawPath = String(url.searchParams.get('path') || '').trim();
+      const pagePath = rawPath && rawPath !== '/'
+        ? ('/' + rawPath.split(/[?#]/)[0].replace(/^\/+/, '').replace(/\/+$/, '').replace(/\/{2,}/g, '/')).toLowerCase()
+        : '';
+      const key = pagePath && !pagePath.includes('..') && /^\/[a-z0-9/_-]+$/.test(pagePath)
+        ? `html:${hostname}${pagePath}`
+        : `html:${hostname}`;
 
-      const { value: existing, metadata } = await env.HTML_PAGES.getWithMetadata(`html:${hostname}`);
-      return jsonResponse({ ok: true, hostname, exists: Boolean(existing), metadata: metadata || null });
+      const { value: existing, metadata } = await env.HTML_PAGES.getWithMetadata(key);
+      return jsonResponse({ ok: true, hostname, path: pagePath || '/', exists: Boolean(existing), metadata: metadata || null });
     }
 
     // World-owned SEO publish/unpublish: stores static SEO pages directly in this World's own
@@ -432,16 +448,25 @@ export default {
       if (url.pathname === '/branding.json') return null;
       if (!env.HTML_PAGES) return null;
 
-      for (const key of htmlKeysFor(url.hostname)) {
+      const cleanReqPath = (() => {
+        const p = url.pathname.replace(/\/+$/, '').replace(/\/{2,}/g, '/').toLowerCase();
+        return p && p !== '/' && !p.includes('..') && /^\/[a-z0-9/_-]+$/.test(p) ? p : '';
+      })();
+      const baseKeys = htmlKeysFor(url.hostname);
+      const keysToTry = cleanReqPath ? [...baseKeys.map((k) => `${k}${cleanReqPath}`), ...baseKeys] : baseKeys;
+
+      for (const key of keysToTry) {
         const html = await env.HTML_PAGES.get(key);
         if (html) {
           if (request.method === 'OPTIONS') {
             return new Response(null, { status: 204, headers: CORS_READ_HEADERS });
           }
+          const isUuidPath = Boolean(cleanReqPath) && key.endsWith(cleanReqPath) && /^\/p\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanReqPath);
           return new Response(injectContactFormScript(html), {
             headers: {
               'Content-Type': 'text/html; charset=utf-8',
-              'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600',
+              'Cache-Control': 'no-cache',
+              ...(isUuidPath ? { 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' } : {}),
               ...CORS_READ_HEADERS
             }
           });
