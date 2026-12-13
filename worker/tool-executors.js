@@ -2656,8 +2656,8 @@ async function isSharedBrandHostFor(host, env) {
 // vegvisr.org host, since a public fetch from inside agent-worker hits the same-zone 522 loopback
 // and would leave every good vegvisr.org publish reported as unverified.
 // Returns exists:null when the answer is undeterminable.
-async function readPublishedKey(host, env, viaBinding) {
-  const path = `/__html/check?hostname=${encodeURIComponent(host)}`
+async function readPublishedKey(host, env, viaBinding, pagePath = '') {
+  const path = `/__html/check?hostname=${encodeURIComponent(host)}${pagePath ? `&path=${encodeURIComponent(pagePath)}` : ''}`
   try {
     const res = viaBinding
       ? await env.BRAND_WORKER.fetch(`https://brand-worker${path}`)
@@ -2996,9 +2996,20 @@ async function executePublishHtmlNode(input, env, internal) {
   // A founder's publish can never override the wrong-host guard or inject proxy_url.
   if (founder) input = { ...input, force: false, proxy_url: undefined, gate: undefined, version_pill: undefined }
 
-  const host = String(input.host || '').trim().toLowerCase()
+  const rawHostInput = String(input.host || '').trim().replace(/^https?:\/\//i, '')
+  const slashIdx = rawHostInput.indexOf('/')
+  const host = (slashIdx >= 0 ? rawHostInput.slice(0, slashIdx) : rawHostInput).trim().toLowerCase()
+  const rawPathInput = String(input.path || (slashIdx >= 0 ? rawHostInput.slice(slashIdx) : '')).trim()
+  const pagePath = (() => {
+    if (!rawPathInput || rawPathInput === '/') return ''
+    const c = ('/' + rawPathInput.split(/[?#]/)[0].replace(/^\/+/, '').replace(/\/+$/, '').replace(/\/{2,}/g, '/')).toLowerCase()
+    return c !== '/' && !c.includes('..') && /^\/[a-z0-9\/_-]+$/.test(c) ? c : ''
+  })()
   if (!host || !host.includes('.')) {
     return { success: false, error: "host is required — the live target, e.g. 'fonemer.vegvisr.org'. Create it first with create_subdomain if it doesn't exist." }
+  }
+  if (rawPathInput && rawPathInput !== '/' && !pagePath) {
+    return { success: false, error: "path must contain only letters, digits, hyphens, underscores, and slashes, e.g. '/landingside1'." }
   }
   if (!input.graphId || !input.nodeId) {
     return { success: false, error: 'graphId and nodeId are required (the html-node to publish).' }
@@ -3159,7 +3170,7 @@ async function executePublishHtmlNode(input, env, internal) {
     }
     htmlToPublish = injectVersionPill(htmlToPublish, buildVersionPill(versionPill))
   }
-  const publishBody = JSON.stringify({ hostname: host, html: htmlToPublish, overwrite, graphId: input.graphId, nodeId: input.nodeId })
+  const publishBody = JSON.stringify({ hostname: host, ...(pagePath ? { path: pagePath } : {}), html: htmlToPublish, overwrite, graphId: input.graphId, nodeId: input.nodeId })
   const publishHeaders = { 'Content-Type': 'application/json', 'X-Publish-Token': publishToken }
   const useBinding = sharedHost && env.BRAND_WORKER && !input.proxy_url
   const proxyUrl = useBinding ? 'brand-worker service binding' : (input.proxy_url || `https://${host}/__html/publish`).trim()
@@ -3275,7 +3286,7 @@ async function executePublishHtmlNode(input, env, internal) {
   // probe routing separately since the binding bypasses DNS. World host: the public read-back
   // answers BOTH questions at once — it only succeeds if the host resolves to its proxy.
   const verifyViaBinding = sharedHost && !!env.BRAND_WORKER
-  const verify = await readPublishedKey(host, env, verifyViaBinding)
+  const verify = await readPublishedKey(host, env, verifyViaBinding, pagePath)
   const hostRoutes = verifyViaBinding ? await probeHostRoutes(host) : verify.reachable !== false
   const verifiedNodeId = verify.metadata && verify.metadata.nodeId ? String(verify.metadata.nodeId) : ''
   // Live needs BOTH: the serving store holds this node's page, AND the host resolves to it.
@@ -3322,8 +3333,9 @@ async function executePublishHtmlNode(input, env, internal) {
     graphId: input.graphId,
     nodeId: input.nodeId,
     host,
-    key: `html:${host}`,
-    url: `https://${host}/`,
+    path: pagePath || '/',
+    key: pagePath ? `html:${host}${pagePath}` : `html:${host}`,
+    url: `https://${host}${pagePath || '/'}`,
     html_bytes: html.length,
     via: proxyUrl,
     servedBy: sharedHost ? 'shared-brand-worker' : 'world-brand-proxy',

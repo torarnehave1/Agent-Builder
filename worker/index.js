@@ -3819,6 +3819,7 @@ export default {
           graphId,
           nodeId,
           host,
+          ...(body.path ? { path: body.path } : {}),
           overwrite: body.overwrite !== false,
           ...(typeof body.version_pill === 'boolean' ? { version_pill: body.version_pill } : {}),
           userId: callerAuth.userId,
