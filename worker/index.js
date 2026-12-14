@@ -27,7 +27,7 @@ import { routeAgentRequest } from 'agents'
 import { VegvisrAgent } from './agent.js'
 import { buildFancyElement, buildSectionElement, buildWNoteElement, buildQuoteElement, buildHeaderImage, buildLeftsideImage, buildRightsideImage, buildYoutubeEmbed, extractYoutubeVideoId, imgixUrl, askGemmaSlot, sanitizeTitle } from './element-builders.js'
 import { buildCorsHeaders, applyCorsHeaders, resolveAuthorizedCaller, resolveAuthorizedCallerWithCredentials } from './auth.js'
-import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, CLIENT_METADATA_PATH as CONNECTOR_CLIENT_METADATA_PATH, clientMetadataUri as connectorClientMetadataUri, redirectUri as connectorRedirectUri, listConnections, describeServerTools, startConnect, finishConnect, connectWithApiKey, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
+import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, CLIENT_METADATA_PATH as CONNECTOR_CLIENT_METADATA_PATH, clientMetadataUri as connectorClientMetadataUri, redirectUri as connectorRedirectUri, listConnections, describeServerTools, startConnect, finishConnect, connectWithApiKey, saveUserOAuthClient, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
 import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js'
 import { handleConverse, handleConverseTurns, handleConverseUsage } from './converse.js'
 import { isEngine, transcribePieceCloudflare } from './server-transcribe.js'
@@ -844,6 +844,22 @@ export default {
           back.searchParams.set('connectError', String(err?.message || 'The connection failed.').slice(0, 300))
         }
         return Response.redirect(back.toString(), 302)
+      }
+
+      if (pathname === '/connectors/oauth-client' && request.method === 'POST') {
+        const caller = await resolveAuthorizedCallerWithCredentials(await resolveCallerAuth(request, env), env)
+        if (!caller.authorized || !caller.userId) return new Response(JSON.stringify({ error: 'Authentication required' }), { status: 401, headers: corsHeaders })
+        const body = await request.json().catch(() => ({}))
+        try {
+          const r = await saveUserOAuthClient(env, caller.userId, String(body.connector || '').trim(), {
+            clientId: body.clientId,
+            clientSecret: body.clientSecret,
+          }, { role: caller.role })
+          return new Response(JSON.stringify(r), { headers: corsHeaders })
+        } catch (err) {
+          const status = err?.code === 'unknown' ? 404 : 400
+          return new Response(JSON.stringify({ error: err?.message || String(err), code: err?.code }), { status, headers: corsHeaders })
+        }
       }
 
       if (pathname === '/connectors/api-key' && request.method === 'POST') {

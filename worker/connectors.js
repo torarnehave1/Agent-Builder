@@ -89,6 +89,7 @@ export const CONNECTORS = {
     serverName: 'canva',
     mcpUrl: 'https://api.canva.com/connect/v1/mcp',
     staticClient: { idEnv: 'CANVA_CLIENT_ID', secretEnv: 'CANVA_CLIENT_SECRET' },
+    supportsCustomOAuth: true,
     scopes: [
       'profile:read',
       'design:meta:read',
@@ -189,6 +190,13 @@ export async function ensureTables(db) {
        connected_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
        PRIMARY KEY (user_id, connector_id))`,
   ).run()
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS mcp_user_oauth_clients (
+       user_id TEXT NOT NULL, connector_id TEXT NOT NULL, client_id TEXT NOT NULL,
+       secret_iv TEXT NOT NULL, secret_ct TEXT NOT NULL,
+       updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+       PRIMARY KEY (user_id, connector_id))`,
+  ).run()
   readyDbs.add(db)
 }
 
@@ -241,12 +249,50 @@ export async function discover(fetchFn, mcpUrl, { needRegistration = true } = {}
   }
 }
 
-/** VEGR.AI's client at the service: registered once, reused by every person. */
-export async function ensureClient(env, connector, deps = {}) {
+/** Save a user's own OAuth Client ID + Client Secret (encrypted at rest) for a connector like Canva. */
+export async function saveUserOAuthClient(env, userId, connectorId, { clientId, clientSecret }, { role = null } = {}) {
+  const connector = CONNECTORS[connectorId]
+  if (!connectorVisible(connector, role)) throw new ConnectorError(`Unknown connector "${connectorId}".`, 'unknown')
+  if (!connector.supportsCustomOAuth) throw new ConnectorError(`${connector.label} does not support custom OAuth credentials.`, 'unsupported')
+  const cid = String(clientId || '').trim()
+  const csec = String(clientSecret || '').trim()
+  if (!cid || !csec) throw new ConnectorError('Both Client ID and Client Secret are required.', 'invalid_input')
+  await ensureTables(env.DB)
+  const sealed = await seal(env, csec)
+  await env.DB.prepare(
+    `INSERT INTO mcp_user_oauth_clients (user_id, connector_id, client_id, secret_iv, secret_ct, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, CURRENT_TIMESTAMP)
+     ON CONFLICT(user_id, connector_id) DO UPDATE SET client_id = ?3, secret_iv = ?4, secret_ct = ?5, updated_at = CURRENT_TIMESTAMP`,
+  ).bind(userId, connector.id, cid, sealed.iv, sealed.ciphertext).run()
+  return { ok: true, connectorId: connector.id, clientId: cid }
+}
+
+/** VEGR.AI's client at the service: registered once, reused by every person (or overridden per user). */
+export async function ensureClient(env, connector, deps = {}, { userId = null } = {}) {
   const fetchFn = deps.fetch || fetch
   await ensureTables(env.DB)
   const redirect = redirectUri(env)
   const row = await env.DB.prepare('SELECT * FROM mcp_connector_clients WHERE connector_id = ?').bind(connector.id).first()
+  if (userId && connector.supportsCustomOAuth) {
+    const uRow = await env.DB.prepare('SELECT client_id, secret_iv, secret_ct FROM mcp_user_oauth_clients WHERE user_id = ? AND connector_id = ?')
+      .bind(userId, connector.id).first()
+    if (uRow?.client_id && uRow?.secret_ct) {
+      const clientSecret = await unseal(env, { iv: uRow.secret_iv, ciphertext: uRow.secret_ct })
+      if (row && row.redirect_uri === redirect) {
+        return {
+          ...row,
+          client_id: uRow.client_id,
+          client_secret: clientSecret,
+        }
+      }
+      const d = await discover(fetchFn, connector.mcpUrl, { needRegistration: false })
+      return {
+        connector_id: connector.id, redirect_uri: redirect, client_id: uRow.client_id, client_secret: clientSecret,
+        authorization_endpoint: d.authorizationEndpoint, token_endpoint: d.tokenEndpoint,
+        revocation_endpoint: d.revocationEndpoint, resource: d.resource,
+      }
+    }
+  }
   if (connector.staticClient) {
     // A pre-registered app: only the endpoints are discovered (and kept); the key comes from env.
     const clientId = env[connector.staticClient.idEnv]
@@ -324,7 +370,7 @@ export async function ensureClient(env, connector, deps = {}) {
 export async function startConnect(env, userId, connectorId, returnTo, deps = {}, { role = null } = {}) {
   const connector = CONNECTORS[connectorId]
   if (!connectorVisible(connector, role)) throw new ConnectorError(`Unknown connector "${connectorId}".`, 'unknown')
-  const client = await ensureClient(env, connector, deps)
+  const client = await ensureClient(env, connector, deps, { userId })
   const now = deps.now ? deps.now() : Date.now()
   await env.DB.prepare('DELETE FROM mcp_oauth_pending WHERE created_at < ?').bind(now - PENDING_TTL_MS).run()
   const state = randomToken(32)
@@ -395,7 +441,7 @@ export async function finishConnect(env, params, deps = {}) {
   if (!code) throw Object.assign(new ConnectorError('The service sent no code.', 'no_code'), out)
   const connector = CONNECTORS[pending.connector_id]
   if (!connector) throw Object.assign(new ConnectorError('Unknown connector.', 'unknown'), out)
-  const client = await ensureClient(env, connector, deps)
+  const client = await ensureClient(env, connector, deps, { userId: pending.user_id })
   const j = await tokenRequest(fetchFn, client, {
     grant_type: 'authorization_code', code, redirect_uri: client.redirect_uri,
     code_verifier: pending.code_verifier, resource: client.resource,
@@ -472,7 +518,7 @@ export async function getAccessToken(env, userId, connectorId, deps = {}, { forc
     return null
   }
   const connector = CONNECTORS[connectorId]
-  const client = await ensureClient(env, connector, deps)
+  const client = await ensureClient(env, connector, deps, { userId })
   try {
     const j = await tokenRequest(fetchFn, client, { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, resource: client.resource })
     const next = toStored(j, now, tokens)
@@ -491,6 +537,9 @@ export async function listConnections(env, userId, { role = null } = {}) {
   await ensureTables(env.DB)
   const { results } = await env.DB.prepare('SELECT connector_id, account_label, status, connected_at FROM mcp_connections WHERE user_id = ?').bind(userId).all()
   const byId = new Map((results || []).map((r) => [r.connector_id, r]))
+  const { results: customRows } = await env.DB.prepare('SELECT connector_id, client_id FROM mcp_user_oauth_clients WHERE user_id = ?').bind(userId).all()
+  const customById = new Map((customRows || []).map((r) => [r.connector_id, r.client_id]))
+  const maskId = (v) => (v && v.length > 8 ? `${v.slice(0, 6)}…${v.slice(-3)}` : v || null)
   // Same service account linked to another VEGR.AI user (2026-12-04): the service links the account
   // signed in in that browser, so an admin connecting for someone else, or two people on one
   // computer, links the wrong one. Only a yes/no comes back — never who the other user is.
@@ -504,11 +553,13 @@ export async function listConnections(env, userId, { role = null } = {}) {
   }
   return Object.values(CONNECTORS).filter((c) => connectorVisible(c, role) || byId.has(c.id)).map((c) => {
     const r = byId.get(c.id)
+    const customId = customById.get(c.id) || null
     return {
       id: c.id,
       label: c.label,
       readOnly: true,
       ...(c.supportsApiKey ? { supportsApiKey: true } : {}),
+      ...(c.supportsCustomOAuth ? { supportsCustomOAuth: true, hasCustomOAuth: Boolean(customId), customClientId: maskId(customId) } : {}),
       connected: !!r && r.status === 'ok',
       status: r ? r.status : 'none',
       accountLabel: r?.account_label || null,
