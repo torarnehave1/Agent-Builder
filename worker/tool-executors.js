@@ -11,6 +11,7 @@ import { executeCourseTool, COURSE_TOOL_OPS } from './world-course.js'
 import { executeWorldBrandTool } from './world-brand.js'
 import { executeSaveWorldReport } from './world-reports.js'
 import { PRODUCT_TABLES_SQL, isSku, worldSkuPrefix, setWorldSkuPrefix, upsertProducts, listProducts, MAX_UPSERT } from './world-products.js'
+import { purchaseSummary } from './world-purchases.js'
 import { getTemplate, getTemplateVersion, listTemplates, DEFAULT_TEMPLATE_ID } from './template-registry.js'
 import { isOpenAPITool, executeOpenAPITool, loadOpenAPITools, clearOpenAPICache } from './openapi-tools.js'
 import { FORMATTING_REFERENCE, NODE_TYPES_REFERENCE, HTML_BUILDER_REFERENCE, VEMOTION_REFERENCE, CAROUSEL_REFERENCE } from './system-prompt.js'
@@ -8625,7 +8626,12 @@ async function executeWorldProducts(input, env) {
     const summary = (r.counts || []).map((c) => `${c.type} ${c.status}: ${c.n}`).join(' · ')
     return { success: true, domain, prefix, ...r, message: `${r.total} item(s) in ${domain}'s product register${prefix ? ` (World code ${prefix})` : ' — no World code set yet'}${summary ? `. ${summary}` : ''}.` }
   }
-  return { success: false, error: 'action must be list, upsert or set_prefix' }
+  if (action === 'purchases') {
+    const r = await purchaseSummary(ctx)
+    const src = (r.by_source || []).map((x) => `${x.source} ${x.buyers}`).join(' · ')
+    return { success: true, domain, prefix, ...r, message: r.total_rows ? `${domain} purchase list: ${r.total_buyers} distinct buyer(s), ${r.total_rows} row(s) across ${r.by_sku.length} product number(s). By source (buyers): ${src}.` : `${domain} has no purchase list yet.` }
+  }
+  return { success: false, error: 'action must be list, upsert, set_prefix or purchases' }
 }
 
 async function executeListWorldGrants(input, env) {

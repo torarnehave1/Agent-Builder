@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parseSku, productRow, setWorldSkuPrefix, worldSkuPrefix, upsertProducts, listProducts, resolveGrantRefs, handleWorldProducts } from './world-products.js'
 import { commerceContext } from './world-customer.js'
 import { mayHoldContacts } from './world-contacts.js'
+import { purchaseRow, importPurchases, purchaseSummary } from './world-purchases.js'
 
 let failures = 0
 const check = (name, cond, detail) => {
@@ -87,6 +88,26 @@ check('the same number twice in one call is refused', /appears twice/.test((awai
 const owned = await resolveGrantRefs(ctx, ['SOD-OPP-0001', 'SOD-MED-0001', 'old-graph-id'])
 check('a number opens its graph; an old graph-id grant still works; a number without a graph opens nothing', owned.has('g-genser') && owned.has('old-graph-id') && owned.size === 2, JSON.stringify([...owned]))
 
+// ---- the purchase list (kjøperliste) -------------------------------------------------------------
+check('a purchase needs a known source', /source must be/.test(purchaseRow({ sku: 'SOD-OPP-0001', email: 'a@x.no', source: 'paypal', ref: '1' }).error || ''), 'accepted')
+check('a purchase needs an e-mail', /email is missing/.test(purchaseRow({ sku: 'SOD-OPP-0001', email: 'nope', source: 'edpay', ref: '1' }).error || ''), 'accepted')
+check('an ISO date is accepted and stored as date time', purchaseRow({ sku: 'sod-opp-0001', email: 'A@X.no', source: 'edpay', ref: '1', purchased_at: '2026-03-01T10:11:12Z' }).purchased_at === '2026-03-01 10:11:12', JSON.stringify(purchaseRow({ sku: 'sod-opp-0001', email: 'A@X.no', source: 'edpay', ref: '1', purchased_at: '2026-03-01T10:11:12Z' })))
+const unknownSku = await importPurchases(ctx, [{ sku: 'SOD-HEF-0009', email: 'a@x.no', source: 'edpay', ref: 'c1' }])
+check('a number not in the register is refused and no table is made', /not in the product register: SOD-HEF-0009/.test(unknownSku.error || '') && (await purchaseSummary(ctx)).total_rows === 0, JSON.stringify(unknownSku))
+const imp = await importPurchases(ctx, [
+  { sku: 'SOD-OPP-0001', email: 'A@x.no', source: 'kajabi_stripe', ref: 'ch_1', purchased_at: '2024-01-02', amount_minor: 7500 },
+  { sku: 'SOD-OPP-0001', email: 'a@x.no', source: 'kajabi_stripe', ref: 'ch_1', purchased_at: '2024-01-02', amount_minor: 7500 },
+  { sku: 'SOD-OPP-0001', email: 'a@x.no', source: 'kajabi_tag', ref: 'Genser', status: 'granted' },
+  { sku: 'SOD-OPP-0001', email: 'b@x.no', source: 'edpay', ref: 'e9', amount_minor: 7500, status: 'refunded' },
+  { sku: 'SOD-MED-0001', email: 'b@x.no', source: 'edpay', ref: 'e10', amount_minor: 24900 },
+])
+check('purchases are written; the same row twice in one call counts once', imp.written === 4 && imp.skipped_duplicates === 1 && imp.total_rows === 4 && imp.total_buyers === 2, JSON.stringify(imp))
+const again = await importPurchases(ctx, [{ sku: 'SOD-OPP-0001', email: 'a@x.no', source: 'kajabi_stripe', ref: 'ch_1', purchased_at: '2024-01-02', amount_minor: 7000, status: 'refunded' }])
+const sum = await purchaseSummary(ctx)
+const genserSum = sum.by_sku.find((r) => r.sku === 'SOD-OPP-0001')
+check('importing again updates the row instead of adding one', again.total_rows === 4 && genserSum.rows === 3 && genserSum.refunded === 2, JSON.stringify({ again, genserSum }))
+check('the summary counts distinct buyers per number, with its name and sources, and no e-mails', genserSum.buyers === 2 && genserSum.name === 'Genser' && /kajabi_tag/.test(genserSum.sources) && !JSON.stringify(sum).includes('@'), JSON.stringify(sum).slice(0, 400))
+
 // ---- HTTP ---------------------------------------------------------------------------------------
 const as = (email) => async () => ({ authenticated: true, email })
 const call = async (method, pathq, resolveCaller, body) => {
@@ -101,6 +122,13 @@ const own = await call('GET', '/world-products/list?world=shop.example', as(FOUN
 check('the founder reads the register with its code', own.status === 200 && own.body.prefix === 'SOD' && own.body.total === 2, JSON.stringify(own.body).slice(0, 300))
 const up = await call('POST', '/world-products/upsert', as('owner@example.com'), { world: 'shop.example', products: [{ sku: 'SOD-GRA-0001', name: 'Gratis', prices: [{ label: 'Gratis', amount_minor: 0 }] }] })
 check('the system owner adds an item over HTTP', up.status === 200 && up.body.created === 1 && up.body.total === 3, JSON.stringify(up))
+
+const pimp = await call('POST', '/world-products/purchases/import', as(FOUNDER), { world: 'shop.example', purchases: [{ sku: 'SOD-GRA-0001', email: 'c@x.no', source: 'kajabi_sequence', ref: '2147806117', status: 'free' }] })
+check('the founder imports purchases over HTTP', pimp.status === 200 && pimp.body.written === 1 && pimp.body.total_buyers === 3, JSON.stringify(pimp))
+const psum = await call('GET', '/world-products/purchases/summary?world=shop.example', as(FOUNDER))
+check('the founder reads the purchase summary over HTTP, without e-mails', psum.status === 200 && psum.body.total_rows === 5 && !JSON.stringify(psum.body).includes('@'), JSON.stringify(psum.body).slice(0, 300))
+const pstr = await call('GET', '/world-products/purchases/summary?world=shop.example', as('someone@example.com'))
+check('a stranger cannot read the purchase list', pstr.status === 403, JSON.stringify(pstr))
 
 if (failures) { console.error(`\n${failures} failure(s)`); process.exit(1) }
 console.log('\nall world-products checks passed')

@@ -17,11 +17,14 @@
 //
 //   GET  /world-products/list ?world=&type=&status=     the register with prices
 //   POST /world-products/upsert {world, products:[...]}  create or change items (≤ 200 per call)
+//   POST /world-products/purchases/import, GET /world-products/purchases/summary — the purchase
+//        list (kjøperliste), see world-purchases.js
 //
 // Who may: the World's founder, its account holder or the system owner (mayHoldContacts) — the same
 // rule as its contacts, payments and reports. The Agent-Builder tool `world_products` is Superadmin.
 
 import { commerceQuery } from './world-customer.js'
+import { importPurchases, purchaseSummary, MAX_PURCHASE_IMPORT } from './world-purchases.js'
 
 export const SKU_TYPES = ['MED', 'KUR', 'OPP', 'HEF', 'SAM', 'GRA']
 export const STATUSES = ['draft', 'active', 'buyers_only', 'ended']
@@ -258,6 +261,17 @@ export async function handleWorldProducts(request, env, url, cors, resolveCaller
       const r = await upsertProducts(ctx, await worldSkuPrefix(env, gate.domain), list)
       if (r.error) return json({ success: false, error: r.error }, 400, cors)
       return json({ success: true, world: gate.domain, ...r }, 200, cors)
+    }
+    if (url.pathname === '/world-products/purchases/import' && request.method === 'POST') {
+      const list = Array.isArray(body.purchases) ? body.purchases : null
+      if (!list || !list.length) return json({ success: false, error: 'purchases must be a non-empty list' }, 400, cors)
+      if (list.length > MAX_PURCHASE_IMPORT) return json({ success: false, error: `at most ${MAX_PURCHASE_IMPORT} purchases per call` }, 400, cors)
+      const r = await importPurchases(ctx, list)
+      if (r.error) return json({ success: false, error: r.error }, 400, cors)
+      return json({ success: true, world: gate.domain, ...r }, 200, cors)
+    }
+    if (url.pathname === '/world-products/purchases/summary' && request.method === 'GET') {
+      return json({ success: true, world: gate.domain, ...(await purchaseSummary(ctx)) }, 200, cors)
     }
     if (url.pathname === '/world-products/list' && request.method === 'GET') {
       const r = await listProducts(ctx, { type: url.searchParams.get('type'), status: url.searchParams.get('status'), sku: url.searchParams.get('sku') })

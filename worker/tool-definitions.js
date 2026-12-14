@@ -4150,12 +4150,12 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'world_products',
-    description: "A World's PRODUCT REGISTER (varenummer): one fixed product number per item it sells, e.g. SOD-OPP-0001, kept in the World's OWN customer database (tables products + product_prices). action list = read the register (filter by type/status/sku); upsert = create or change items and their prices (only the fields sent change; a number is never deleted or reused — set status ended instead); set_prefix = give the World its code once (SOD for sodesign.no), unique across VEGR.AI. Number format <CODE>-<TYPE>-<NNNN>, TYPE one of MED (membership), KUR (course), OPP (pattern), HEF (booklet/bundle), SAM (knit-along), GRA (free pattern). Prices are in øre (75 kr = 7500). grant_world_access and Min side accept the number. Superadmin only. Code-hardcoded (not in registry).",
+    description: "A World's PRODUCT REGISTER (varenummer): one fixed product number per item it sells, e.g. SOD-OPP-0001, kept in the World's OWN customer database (tables products + product_prices). action list = read the register (filter by type/status/sku); upsert = create or change items and their prices (only the fields sent change; a number is never deleted or reused — set status ended instead); set_prefix = give the World its code once (SOD for sodesign.no), unique across VEGR.AI. purchases = the purchase list (kjøperliste) summary: distinct buyers per product number and per source (Kajabi Stripe, Edpay, Kajabi payments, Kajabi tags, e-mail sequences) — counts only, never e-mails; a purchase is history, not access. Number format <CODE>-<TYPE>-<NNNN>, TYPE one of MED (membership), KUR (course), OPP (pattern), HEF (booklet/bundle), SAM (knit-along), GRA (free pattern). Prices are in øre (75 kr = 7500). grant_world_access and Min side accept the number. Superadmin only. Code-hardcoded (not in registry).",
     input_schema: {
       type: 'object',
       properties: {
         domain: { type: 'string', description: "The World's domain, e.g. sodesign.no." },
-        action: { type: 'string', enum: ['list', 'upsert', 'set_prefix'], description: 'list (default), upsert or set_prefix.' },
+        action: { type: 'string', enum: ['list', 'upsert', 'set_prefix', 'purchases'], description: 'list (default), upsert, set_prefix or purchases.' },
         prefix: { type: 'string', description: 'set_prefix only: the World code, 2–6 capital letters, e.g. SOD.' },
         type: { type: 'string', description: 'list only: MED, KUR, OPP, HEF, SAM or GRA.' },
         status: { type: 'string', description: 'list only: draft, active, buyers_only or ended.' },
