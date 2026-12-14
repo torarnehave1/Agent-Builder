@@ -79,6 +79,26 @@ export const CONNECTORS = {
     supportsApiKey: true,
     superadminOnly: true,
   },
+  // Canva MCP (2026-12-14): official remote MCP server at https://mcp.canva.com/mcp.
+  // Supports OAuth 2.1 Dynamic Client Registration (RFC 7591) + PKCE S256 + refresh_token.
+  // Visible to all users; read-only scopes first (decision A).
+  canva: {
+    id: 'canva',
+    label: 'Canva',
+    serverName: 'canva',
+    mcpUrl: 'https://mcp.canva.com/mcp',
+    scopes: [
+      'profile:read',
+      'design:meta:read',
+      'design:content:read',
+      'folder:read',
+      'brandtemplate:content:read',
+      'brandtemplate:meta:read',
+      'comment:read',
+      'asset:read',
+      'brandkit:read',
+    ],
+  },
 }
 
 /** Who may see and connect a connector. superadminOnly = probe phase. */
