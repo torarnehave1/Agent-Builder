@@ -847,14 +847,17 @@ export default {
       }
 
       if (pathname === '/connectors/oauth-client' && request.method === 'POST') {
-        const caller = await resolveAuthorizedCallerWithCredentials(await resolveCallerAuth(request, env), env)
-        if (!caller.authorized || !caller.userId) return new Response(JSON.stringify({ error: 'Authentication required' }), { status: 401, headers: corsHeaders })
         const body = await request.json().catch(() => ({}))
+        const tok = (request.headers.get('X-API-Token') || '').trim() || body.authToken
+        const auth = tok
+          ? await resolveAuthorizedCallerWithCredentials({ authToken: tok }, env)
+          : await resolveAuthorizedCaller(request, env)
+        if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: corsHeaders })
         try {
-          const r = await saveUserOAuthClient(env, caller.userId, String(body.connector || '').trim(), {
+          const r = await saveUserOAuthClient(env, auth.userId, String(body.connector || '').trim(), {
             clientId: body.clientId,
             clientSecret: body.clientSecret,
-          }, { role: caller.role })
+          }, { role: auth.role })
           return new Response(JSON.stringify(r), { headers: corsHeaders })
         } catch (err) {
           const status = err?.code === 'unknown' ? 404 : 400
