@@ -31,10 +31,11 @@ import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, listConnections, describeServ
 import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js'
 import { handleConverse, handleConverseTurns, handleConverseUsage } from './converse.js'
 import { isEngine, transcribePieceCloudflare } from './server-transcribe.js'
-import { handleWorldCustomer } from './world-customer.js'
-import { handleWorldContacts, worldOriginCors, listWorldContacts, searchWorldContacts, createWorldContact } from './world-contacts.js'
+import { handleWorldCustomer, commerceContext } from './world-customer.js'
+import { handleWorldContacts, mayHoldContacts, worldOriginCors, listWorldContacts, searchWorldContacts, createWorldContact } from './world-contacts.js'
 import { handleWorldReports } from './world-reports.js'
 import { handleWorldPayments } from './world-payments.js'
+import { handleWorldProducts } from './world-products.js'
 import { handleWorldCourse } from './world-course.js'
 import { buildImageInput, imageBytesFrom, imageModelInput, sniffImageType } from './image-models.js'
 import { buildGithubAuthorizeUrl, exchangeGithubCode, saveGithubConnection, getGithubConnection, disconnectGithub, setGithubReadOnly, disconnectGithubByAccountLogin, disconnectGithubByInstallationId, verifyGithubWebhookSignature } from './github.js'
@@ -2395,6 +2396,12 @@ export default {
         const wc = await worldOriginCors(request, env, corsHeaders)
         if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: wc })
         return handleWorldPayments(request, env, url, wc, resolveAuthorizedCaller)
+      }
+      // A World's product register (2026-12-14): one fixed product number per item. See world-products.js.
+      if (pathname.startsWith('/world-products/')) {
+        const wc = await worldOriginCors(request, env, corsHeaders)
+        if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: wc })
+        return handleWorldProducts(request, env, url, wc, resolveAuthorizedCaller, { mayHold: mayHoldContacts, contextFor: commerceContext })
       }
       // A World's private reports (the sales dashboard): founder, account holder or system owner only.
       if (pathname.startsWith('/world-reports/')) {

@@ -10,6 +10,7 @@ import { CONTACTS_FEATURES, NOT_IN_A_WORLD_YET, ensureWorldAppFeatures, worldCon
 import { executeCourseTool, COURSE_TOOL_OPS } from './world-course.js'
 import { executeWorldBrandTool } from './world-brand.js'
 import { executeSaveWorldReport } from './world-reports.js'
+import { PRODUCT_TABLES_SQL, isSku, worldSkuPrefix, setWorldSkuPrefix, upsertProducts, listProducts, MAX_UPSERT } from './world-products.js'
 import { getTemplate, getTemplateVersion, listTemplates, DEFAULT_TEMPLATE_ID } from './template-registry.js'
 import { isOpenAPITool, executeOpenAPITool, loadOpenAPITools, clearOpenAPICache } from './openapi-tools.js'
 import { FORMATTING_REFERENCE, NODE_TYPES_REFERENCE, HTML_BUILDER_REFERENCE, VEMOTION_REFERENCE, CAROUSEL_REFERENCE } from './system-prompt.js'
@@ -5715,6 +5716,7 @@ const WORLD_SETUP_GUIDE_STEP_FOR_TOOL = {
   set_world_redirect: 'step-13-homepage-redirect',
   provision_world_commerce: 'step-14-commerce',
   grant_world_access: 'step-14-commerce',
+  world_products: 'step-14-commerce',
   provision_world_photos: 'step-15-media-cdn',
   create_world_course: 'step-16-courses',
   set_world_course_status: 'step-16-courses',
@@ -8399,7 +8401,7 @@ async function executeProvisionWorldGraphs(input, env) {
 // the register row below — never the customer list (same principle as the graph store).
 // The founder is the data controller. Workers that read and write it (checkout/webhook, Min side,
 // locked delivery on cdn.<domain>) come in later steps and bind this database.
-const WORLD_COMMERCE_SCHEMA_VERSION = 2 // 2 (2026-10-26): contacts — the founder's contact list with tags
+const WORLD_COMMERCE_SCHEMA_VERSION = 3 // 2 (2026-10-26): contacts — the founder's contact list with tags · 3 (2026-12-14): products + product_prices — the product register (world-products.js)
 const WORLD_COMMERCE_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, applied_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS customers (
@@ -8430,8 +8432,11 @@ const WORLD_COMMERCE_SCHEMA = [
      nickname TEXT, birthday TEXT, notes TEXT, photo TEXT, labels TEXT, emails TEXT, phones TEXT, addresses TEXT,
      websites TEXT, organization TEXT, source TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS ux_contacts_email ON contacts(email)`,
+  // Schema 3: the product register — one fixed product number per item, and its prices. Defined in
+  // world-products.js (which also creates the tables on first use); listed here so a new World gets them.
+  ...PRODUCT_TABLES_SQL,
 ]
-const WORLD_COMMERCE_TABLES = ['customers', 'orders', 'grants', 'memberships', 'progress', 'contacts', 'schema_version']
+const WORLD_COMMERCE_TABLES = ['customers', 'orders', 'grants', 'memberships', 'progress', 'contacts', 'products', 'product_prices', 'schema_version']
 
 async function ensureWorldCommerceRegistry(env) {
   await env.DB.prepare(
@@ -8560,7 +8565,11 @@ async function executeGrantWorldAccess(input, env) {
   const email = String(input.email || '').trim().toLowerCase()
   const productRef = String(input.product_ref || '').trim()
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { success: false, error: 'email must be an e-mail address.' }
-  if (!productRef) return { success: false, error: 'product_ref is required — the product graph id (e.g. the course graph).' }
+  if (!productRef) return { success: false, error: 'product_ref is required — the product number (e.g. SOD-KUR-0002) or, for older products, the product graph id.' }
+  if (isSku(productRef) && input.revoke !== true) {
+    const found = await listProducts(ctx, { sku: productRef })
+    if (!found.products || !found.products.length) return { success: false, error: `${productRef} is not in ${ctx.domain}'s product register — add it with world_products first.` }
+  }
   const now = new Date().toISOString()
   const revoke = input.revoke === true
   if (revoke) {
@@ -8580,6 +8589,43 @@ async function executeGrantWorldAccess(input, env) {
     success: true, domain: ctx.domain, email, product_ref: productRef, active, grants: rows,
     message: `${email} ${active ? 'now has' : 'no longer has'} access to ${productRef} in ${ctx.domain} (read back from the World's customer database).`,
   }
+}
+
+// ---- world_products (2026-12-14) -----------------------------------------------------------------
+// The World's product register in its OWN customer database (plan graph c2510b61). Superadmin only.
+async function executeWorldProducts(input, env) {
+  const gate = await resolveWorldInfraContext(input, env)
+  if (gate.error) return { success: false, error: gate.error }
+  const domain = String(input.domain || '').trim().toLowerCase()
+  if (!domain) return { success: false, error: 'domain is required, e.g. sodesign.no' }
+  const action = String(input.action || 'list')
+  if (action === 'set_prefix') {
+    const r = await setWorldSkuPrefix(env, domain, input.prefix, String(input.userId || ''))
+    if (r.error) return { success: false, error: r.error }
+    return { success: true, domain, prefix: r.prefix, message: r.already ? `${domain} already has the World code ${r.prefix}.` : `${domain} now has the World code ${r.prefix} (read back). Product numbers look like ${r.prefix}-OPP-0001.` }
+  }
+  const ctx = await commerceContext(env, domain)
+  if (ctx.error) return { success: false, error: `${ctx.error}. Run provision_world_commerce for ${domain} first.` }
+  const prefix = await worldSkuPrefix(env, domain)
+  if (action === 'upsert') {
+    const list = Array.isArray(input.products) ? input.products : null
+    if (!list || !list.length) return { success: false, error: 'products must be a non-empty list' }
+    if (list.length > MAX_UPSERT) return { success: false, error: `at most ${MAX_UPSERT} items per call` }
+    const r = await upsertProducts(ctx, prefix, list)
+    if (r.error) return { success: false, error: r.error }
+    const back = await listProducts(ctx, {})
+    return {
+      success: true, domain, prefix, ...r, counts: back.counts,
+      message: `${domain} product register (read back): ${r.created} new, ${r.changed} changed, ${r.prices} price row(s) written; ${r.total} item(s) in all.`,
+    }
+  }
+  if (action === 'list') {
+    const r = await listProducts(ctx, { type: input.type, status: input.status, sku: input.sku })
+    if (r.error) return { success: false, error: r.error }
+    const summary = (r.counts || []).map((c) => `${c.type} ${c.status}: ${c.n}`).join(' · ')
+    return { success: true, domain, prefix, ...r, message: `${r.total} item(s) in ${domain}'s product register${prefix ? ` (World code ${prefix})` : ' — no World code set yet'}${summary ? `. ${summary}` : ''}.` }
+  }
+  return { success: false, error: 'action must be list, upsert or set_prefix' }
 }
 
 async function executeListWorldGrants(input, env) {
@@ -20434,6 +20480,8 @@ async function dispatchTool(toolName, toolInput, env, operationMap, onProgress) 
       return await executeGrantWorldAccess(toolInput, env)
     case 'list_world_grants':
       return await executeListWorldGrants(toolInput, env)
+    case 'world_products':
+      return await executeWorldProducts(toolInput, env)
     case 'provision_world_commerce':
       return await executeProvisionWorldCommerce(toolInput, env)
     case 'provision_world_graphs':

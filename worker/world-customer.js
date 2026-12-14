@@ -12,6 +12,8 @@
 //
 // Auth: Authorization: Bearer <the user's emailVerificationToken> (what vegvisr-auth stores).
 
+import { resolveGrantRefs } from './world-products.js'
+
 const CF_API = 'https://api.cloudflare.com/client/v4'
 
 export async function commerceContext(env, domain) {
@@ -45,7 +47,8 @@ export async function commerceQuery(ctx, sql, params = []) {
   return ((j.result || [])[0] || {}).results || []
 }
 
-// Active grants of one customer. product_ref is the product graph's id.
+// Active grants of one customer. product_ref is a product number (SKU) or, for grants made before the
+// product register (2026-12-14), the product graph's id. resolveGrantRefs turns both into graph ids.
 export async function activeGrants(ctx, email) {
   const now = new Date().toISOString()
   return commerceQuery(ctx,
@@ -111,7 +114,8 @@ export async function handleWorldCustomer(request, env, url, cors, resolveCaller
 
   try {
     const grants = await activeGrants(ctx, email)
-    const owned = new Set(grants.map((g) => g.product_ref))
+    // A grant points at a product number (SOD-OPP-0001) or, before the register, at the graph itself.
+    const owned = await resolveGrantRefs(ctx, grants.map((g) => g.product_ref))
 
     if (url.pathname === '/world-customer/me' && request.method === 'GET') {
       const progress = await commerceQuery(ctx, 'SELECT course_ref, COUNT(*) AS n FROM progress WHERE LOWER(email) = ? GROUP BY course_ref', [email])

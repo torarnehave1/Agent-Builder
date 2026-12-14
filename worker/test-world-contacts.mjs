@@ -84,7 +84,8 @@ db.prepare(`INSERT INTO config (user_id, email, Role) VALUES ('sa', 'super@examp
 {
   const r = await executeTool('provision_world_commerce', { domain: 'sodesign.no', userId: 'sa' }, env)
   const t = founderDb.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='contacts'`).get()
-  check('provision_world_commerce adds the contacts table (schema 2)', r.success && t && r.schema_version === 2, JSON.stringify(r).slice(0, 400))
+  const pt = founderDb.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name IN ('products','product_prices')`).all()
+  check('provision_world_commerce adds the contacts table (schema 2) and the product register (schema 3)', r.success && t && pt.length === 2 && r.schema_version === 3, JSON.stringify(r).slice(0, 400))
 }
 
 {

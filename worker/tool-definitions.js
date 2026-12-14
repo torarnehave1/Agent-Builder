@@ -4132,13 +4132,13 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'grant_world_access',
-    description: "Give (or with revoke:true take back) one person's access to one product in a World — e.g. a test customer, or a purchase made outside the shop. Writes customers + grants in the World's OWN customer database (provision_world_commerce first) and reads the row back. product_ref is the product graph's id (a course graph). Customer pages decide access from grants only, never from role. Superadmin only. Code-hardcoded (not in registry). For letting someone send e-mail from an address, use grant_email_sender instead.",
+    description: "Give (or with revoke:true take back) one person's access to one product in a World — e.g. a test customer, or a purchase made outside the shop. Writes customers + grants in the World's OWN customer database (provision_world_commerce first) and reads the row back. product_ref is the product number from world_products (e.g. SOD-KUR-0002) or, for older products, the product graph's id. Customer pages decide access from grants only, never from role. Superadmin only. Code-hardcoded (not in registry). For letting someone send e-mail from an address, use grant_email_sender instead.",
     input_schema: {
       type: 'object',
       properties: {
         domain: { type: 'string', description: "The World's domain, e.g. sodesign.no." },
         email: { type: 'string', description: "The customer's e-mail (their Vegvisr login)." },
-        product_ref: { type: 'string', description: 'The product graph id, e.g. the course graph.' },
+        product_ref: { type: 'string', description: 'The product number (e.g. SOD-KUR-0002) or, for older products, the product graph id.' },
         kind: { type: 'string', description: 'course (default), file or membership.' },
         name: { type: 'string', description: 'Optional customer name.' },
         ends_at: { type: 'string', description: 'Optional ISO time when access ends.' },
@@ -4146,6 +4146,56 @@ const TOOL_DEFINITIONS = [
         revoke: { type: 'boolean', description: 'true = take the access away.' },
       },
       required: ['domain', 'email', 'product_ref'],
+    },
+  },
+  {
+    name: 'world_products',
+    description: "A World's PRODUCT REGISTER (varenummer): one fixed product number per item it sells, e.g. SOD-OPP-0001, kept in the World's OWN customer database (tables products + product_prices). action list = read the register (filter by type/status/sku); upsert = create or change items and their prices (only the fields sent change; a number is never deleted or reused — set status ended instead); set_prefix = give the World its code once (SOD for sodesign.no), unique across VEGR.AI. Number format <CODE>-<TYPE>-<NNNN>, TYPE one of MED (membership), KUR (course), OPP (pattern), HEF (booklet/bundle), SAM (knit-along), GRA (free pattern). Prices are in øre (75 kr = 7500). grant_world_access and Min side accept the number. Superadmin only. Code-hardcoded (not in registry).",
+    input_schema: {
+      type: 'object',
+      properties: {
+        domain: { type: 'string', description: "The World's domain, e.g. sodesign.no." },
+        action: { type: 'string', enum: ['list', 'upsert', 'set_prefix'], description: 'list (default), upsert or set_prefix.' },
+        prefix: { type: 'string', description: 'set_prefix only: the World code, 2–6 capital letters, e.g. SOD.' },
+        type: { type: 'string', description: 'list only: MED, KUR, OPP, HEF, SAM or GRA.' },
+        status: { type: 'string', description: 'list only: draft, active, buyers_only or ended.' },
+        sku: { type: 'string', description: 'list only: one product number.' },
+        products: {
+          type: 'array',
+          description: 'upsert only: up to 200 items. sku is required; name is required for a new item.',
+          items: {
+            type: 'object',
+            properties: {
+              sku: { type: 'string' },
+              name: { type: 'string' },
+              family: { type: 'string' },
+              graph_id: { type: 'string', description: "The item's product or course graph, once it exists." },
+              status: { type: 'string', enum: ['draft', 'active', 'buyers_only', 'ended'] },
+              isbn: { type: 'string' },
+              stripe_product_id: { type: 'string' },
+              legacy_ids: { type: 'object', description: 'Earlier numbers, e.g. {"kajabi":["363558"],"edpay":["1085"]}.' },
+              prices: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    label: { type: 'string' },
+                    amount_minor: { type: 'integer', description: 'Øre: 75 kr = 7500.' },
+                    currency: { type: 'string' },
+                    billing: { type: 'string', enum: ['once', 'monthly', 'halfyear', 'yearly'] },
+                    stripe_price_id: { type: 'string' },
+                    legacy_kajabi_offer: { type: 'string' },
+                    active: { type: 'boolean' },
+                  },
+                  required: ['label', 'amount_minor'],
+                },
+              },
+            },
+            required: ['sku'],
+          },
+        },
+      },
+      required: ['domain'],
     },
   },
   {
