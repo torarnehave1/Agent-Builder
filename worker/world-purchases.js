@@ -15,6 +15,7 @@
 //   edpay            a payment through Edpay, Vipps or card (ref = Edpay charge id)
 //   kajabi_payment   a payment read in Kajabi admin, Sales → Payments (ref = Kajabi payment id)
 //   kajabi_tag       a Kajabi contact tag that marks buyers of an item (ref = the tag)
+//   kajabi_product   access to a Kajabi product (course) in the contact export (ref = product name)
 //   kajabi_sequence  a subscriber of the item's after-purchase e-mail sequence (ref = sequence id)
 //
 // The same person can appear from several sources for the same SKU; that is kept, so it can be
@@ -28,7 +29,7 @@
 import { commerceQuery } from './world-customer.js'
 import { parseSku } from './world-products.js'
 
-export const PURCHASE_SOURCES = ['kajabi_stripe', 'edpay', 'kajabi_payment', 'kajabi_tag', 'kajabi_sequence']
+export const PURCHASE_SOURCES = ['kajabi_stripe', 'edpay', 'kajabi_payment', 'kajabi_tag', 'kajabi_product', 'kajabi_sequence']
 export const PURCHASE_STATUSES = ['paid', 'refunded', 'free', 'granted']
 export const MAX_PURCHASE_IMPORT = 1000
 const DATE_RE = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?$/
