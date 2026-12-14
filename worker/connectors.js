@@ -20,6 +20,7 @@
 // this purpose only). Nothing here logs a token.
 
 export const CALLBACK_PATH = '/connectors/callback'
+export const CLIENT_METADATA_PATH = '/connectors/client-metadata.json'
 export const PENDING_TTL_MS = 10 * 60_000
 export const TOOLS_TTL_MS = 10 * 60_000
 const REFRESH_MARGIN_MS = 2 * 60_000
@@ -87,6 +88,10 @@ export const CONNECTORS = {
     label: 'Canva',
     serverName: 'canva',
     mcpUrl: 'https://mcp.canva.com/mcp',
+    // Canva advertises client_id_metadata_document_supported: true and rejects non-allowlisted
+    // DCR redirect_uris with "Invalid redirect URI.". CIMD lets Canva verify redirect_uri against
+    // https://agent.vegvisr.org/connectors/client-metadata.json on the same origin.
+    useClientMetadata: true,
     scopes: [
       'profile:read',
       'design:meta:read',
@@ -158,6 +163,10 @@ export function safeReturnTo(raw) {
 
 export function redirectUri(env) {
   return `${(env.AGENT_PUBLIC_ORIGIN || 'https://agent.vegvisr.org').replace(/\/+$/, '')}${CALLBACK_PATH}`
+}
+
+export function clientMetadataUri(env) {
+  return `${(env.AGENT_PUBLIC_ORIGIN || 'https://agent.vegvisr.org').replace(/\/+$/, '')}${CLIENT_METADATA_PATH}`
 }
 
 // ── schema ────────────────────────────────────────────────────────────────
@@ -256,6 +265,22 @@ export async function ensureClient(env, connector, deps = {}) {
     ).bind(connector.id, redirect, clientId, d.authorizationEndpoint, d.tokenEndpoint, d.revocationEndpoint, d.resource).run()
     return {
       connector_id: connector.id, redirect_uri: redirect, client_id: clientId, client_secret: clientSecret,
+      authorization_endpoint: d.authorizationEndpoint, token_endpoint: d.tokenEndpoint,
+      revocation_endpoint: d.revocationEndpoint, resource: d.resource,
+    }
+  }
+  if (connector.useClientMetadata) {
+    const clientId = clientMetadataUri(env)
+    if (row && row.redirect_uri === redirect && row.client_id === clientId) return { ...row, client_secret: null }
+    const d = await discover(fetchFn, connector.mcpUrl, { needRegistration: false })
+    await env.DB.prepare(
+      `INSERT INTO mcp_connector_clients (connector_id, redirect_uri, client_id, secret_iv, secret_ct, authorization_endpoint, token_endpoint, revocation_endpoint, resource, registered_at)
+       VALUES (?1, ?2, ?3, NULL, NULL, ?4, ?5, ?6, ?7, CURRENT_TIMESTAMP)
+       ON CONFLICT(connector_id) DO UPDATE SET redirect_uri = ?2, client_id = ?3, secret_iv = NULL, secret_ct = NULL,
+         authorization_endpoint = ?4, token_endpoint = ?5, revocation_endpoint = ?6, resource = ?7, registered_at = CURRENT_TIMESTAMP`,
+    ).bind(connector.id, redirect, clientId, d.authorizationEndpoint, d.tokenEndpoint, d.revocationEndpoint, d.resource).run()
+    return {
+      connector_id: connector.id, redirect_uri: redirect, client_id: clientId, client_secret: null,
       authorization_endpoint: d.authorizationEndpoint, token_endpoint: d.tokenEndpoint,
       revocation_endpoint: d.revocationEndpoint, resource: d.resource,
     }

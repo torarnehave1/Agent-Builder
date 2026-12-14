@@ -27,7 +27,7 @@ import { routeAgentRequest } from 'agents'
 import { VegvisrAgent } from './agent.js'
 import { buildFancyElement, buildSectionElement, buildWNoteElement, buildQuoteElement, buildHeaderImage, buildLeftsideImage, buildRightsideImage, buildYoutubeEmbed, extractYoutubeVideoId, imgixUrl, askGemmaSlot, sanitizeTitle } from './element-builders.js'
 import { buildCorsHeaders, applyCorsHeaders, resolveAuthorizedCaller, resolveAuthorizedCallerWithCredentials } from './auth.js'
-import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, listConnections, describeServerTools, startConnect, finishConnect, connectWithApiKey, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
+import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, CLIENT_METADATA_PATH as CONNECTOR_CLIENT_METADATA_PATH, clientMetadataUri as connectorClientMetadataUri, redirectUri as connectorRedirectUri, listConnections, describeServerTools, startConnect, finishConnect, connectWithApiKey, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
 import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js'
 import { handleConverse, handleConverseTurns, handleConverseUsage } from './converse.js'
 import { isEngine, transcribePieceCloudflare } from './server-transcribe.js'
@@ -806,6 +806,28 @@ export default {
           const status = err?.code === 'unknown' ? 404 : 502
           return new Response(JSON.stringify({ error: err?.message || String(err), code: err?.code }), { status, headers: corsHeaders })
         }
+      }
+
+      if (pathname === CONNECTOR_CLIENT_METADATA_PATH && request.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            client_id: connectorClientMetadataUri(env),
+            client_name: 'VEGR.AI',
+            client_uri: 'https://vegr.ai',
+            redirect_uris: [connectorRedirectUri(env)],
+            grant_types: ['authorization_code', 'refresh_token'],
+            response_types: ['code'],
+            token_endpoint_auth_method: 'none',
+          }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'public, max-age=3600',
+              ...corsHeaders,
+            },
+          },
+        )
       }
 
       if (pathname === CONNECTOR_CALLBACK_PATH && request.method === 'GET') {
