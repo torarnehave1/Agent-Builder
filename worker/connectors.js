@@ -80,18 +80,15 @@ export const CONNECTORS = {
     supportsApiKey: true,
     superadminOnly: true,
   },
-  // Canva MCP (2026-12-14): official remote MCP server at https://mcp.canva.com/mcp.
-  // Supports OAuth 2.1 Dynamic Client Registration (RFC 7591) + PKCE S256 + refresh_token.
-  // Visible to all users; read-only scopes first (decision A).
+  // Canva Connect MCP (2026-12-14): app-scoped remote MCP server at https://api.canva.com/connect/v1/mcp.
+  // Uses VEGR.AI's own Canva Developer Portal app (CANVA_CLIENT_ID / CANVA_CLIENT_SECRET worker secrets,
+  // like Dropbox) with PKCE S256 and read-only scopes first (decision A). Visible to all users.
   canva: {
     id: 'canva',
     label: 'Canva',
     serverName: 'canva',
-    mcpUrl: 'https://mcp.canva.com/mcp',
-    // Canva advertises client_id_metadata_document_supported: true and rejects non-allowlisted
-    // DCR redirect_uris with "Invalid redirect URI.". CIMD lets Canva verify redirect_uri against
-    // https://agent.vegvisr.org/connectors/client-metadata.json on the same origin.
-    useClientMetadata: true,
+    mcpUrl: 'https://api.canva.com/connect/v1/mcp',
+    staticClient: { idEnv: 'CANVA_CLIENT_ID', secretEnv: 'CANVA_CLIENT_SECRET' },
     scopes: [
       'profile:read',
       'design:meta:read',
