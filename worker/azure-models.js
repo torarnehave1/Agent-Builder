@@ -48,7 +48,11 @@ export function detectApiFormat(endpoint, deployment, explicit) {
 
 export function resolveAzureRequestUrl(endpoint, deployment, apiFormat) {
   const u = new URL(endpoint)
-  const path = u.pathname.replace(/\/+$/, '')
+  // If the user pasted a Microsoft Foundry project URL (…/api/projects/<project>),
+  // strip the project path — model inference endpoints live at the resource root.
+  const rawPath = u.pathname.replace(/\/+$/, '')
+  const path = /^\/api\/projects\/[^/]+(\/.*)?$/i.test(rawPath) ? '' : rawPath
+
   if (apiFormat === 'anthropic') {
     if (/\/messages$/i.test(path)) return u.toString()
     if (/\/anthropic\/v1$/i.test(path)) {
@@ -63,8 +67,18 @@ export function resolveAzureRequestUrl(endpoint, deployment, apiFormat) {
     return u.toString()
   }
   // OpenAI-compatible (Azure OpenAI or Azure AI Foundry)
-  if (/\/chat\/completions$/i.test(path)) return u.toString()
-  if (/\/(openai\/v1|models|v1)$/i.test(path)) {
+  if (/\/chat\/completions$/i.test(path)) {
+    if (/\/models\/chat\/completions$/i.test(path) && !u.searchParams.has('api-version')) {
+      u.searchParams.set('api-version', '2024-05-01-preview')
+    }
+    return u.toString()
+  }
+  if (/\/models$/i.test(path)) {
+    u.pathname = `${path}/chat/completions`
+    if (!u.searchParams.has('api-version')) u.searchParams.set('api-version', '2024-05-01-preview')
+    return u.toString()
+  }
+  if (/\/(openai\/v1|v1)$/i.test(path)) {
     u.pathname = `${path}/chat/completions`
     return u.toString()
   }

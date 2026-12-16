@@ -66,6 +66,14 @@ assert.equal(
   resolveAzureRequestUrl('https://vegrai.services.ai.azure.com/openai/v1', 'gpt-5.2', 'openai'),
   'https://vegrai.services.ai.azure.com/openai/v1/chat/completions',
 )
+assert.equal(
+  resolveAzureRequestUrl('https://vegrai.services.ai.azure.com/api/projects/VegrAI-proj', 'claude-opus-5-5-fast', 'anthropic'),
+  'https://vegrai.services.ai.azure.com/anthropic/v1/messages',
+)
+assert.equal(
+  resolveAzureRequestUrl('https://vegrai.services.ai.azure.com/models/chat/completions', 'gpt-5.2', 'openai'),
+  'https://vegrai.services.ai.azure.com/models/chat/completions?api-version=2024-05-01-preview',
+)
 
 // 2. CRUD & encryption at rest in D1
 const env = { DB: d1(), INTERNAL_SHARED_SECRET: 'test-secret-for-azure-models' }
