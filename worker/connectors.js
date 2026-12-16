@@ -670,6 +670,13 @@ export async function listServerTools(fetchFn, url, token) {
   })
 }
 
+/** Call a single tool on a connected remote MCP server (used by non-Claude / Azure chat loops). */
+export async function callServerTool(fetchFn, url, token, name, args) {
+  return mcpSession(fetchFn, url, token, (call) =>
+    call('tools/call', { name, arguments: args && typeof args === 'object' ? args : {} }),
+  )
+}
+
 /**
  * Every tool the person's connected server offers, with its annotations and whether decision A
  * enables it. For checking a new connector before it is opened to everyone (2026-12-04).
@@ -744,7 +751,15 @@ export async function loadActiveConnectors(env, userId, deps = {}) {
           if (!token) { problems.push({ id: c.id, label: c.label, reason: 'expired' }); continue }
           tools = await listServerTools(fetchFn, c.mcpUrl, token)
         }
-        hit = { at: now, tools: readOnlyTools(tools).map((t) => ({ name: t.name, line: shortLine(t.description) })) }
+        hit = {
+          at: now,
+          tools: readOnlyTools(tools).map((t) => ({
+            name: t.name,
+            line: shortLine(t.description),
+            description: t.description || t.name,
+            inputSchema: t.inputSchema || { type: 'object', properties: {} },
+          })),
+        }
         toolsCache.set(key, hit)
       }
       if (!hit.tools.length) { problems.push({ id: c.id, label: c.label, reason: 'no_read_tools' }); continue }
@@ -786,7 +801,20 @@ export function connectorCatalogBlock(conn) {
   return s
 }
 
-/** For models other than Claude: connectors run through Anthropic's MCP connector, so they are not here. */
+/** For models on the OpenAI-compatible /converse loop (OpenAI, Azure, Grok, Gemini, Kimi):
+ *  connected services are exposed as prefixed function tools (`<serverName>__<toolName>`) via search_tools. */
+export function connectorCompatCatalogBlock(conn) {
+  if (!conn || (!conn.active?.length && !conn.problems?.length)) return ''
+  let s = '\n\nConnected services — the person\'s own accounts at other services, connected by them. READ ONLY in VEGR.AI: only reading tools are enabled. Load any tool below with search_tools before calling it (their names are prefixed with `<service>__`).'
+  for (const c of conn.active || []) {
+    s += `\n\n${c.label} (${c.tools.length} tools, prefix "${c.serverName}__"):\n`
+    s += c.tools.map((t) => `- ${c.serverName}__${t.name}${t.line ? `: ${t.line}` : ''}`).join('\n')
+  }
+  for (const p of conn.problems || []) s += `\n\n${p.label}: ${PROBLEM_TEXT[p.reason] || p.reason}.`
+  return s
+}
+
+/** Legacy fallback note (kept exported for compatibility). */
 export function connectorCompatNote(conn) {
   if (!conn.active.length) return ''
   return `\n\nThe person has connected ${conn.active.map((c) => c.label).join(', ')}, but connected services work only with the Claude models in this chat. If they ask for it, tell them to switch the model to a Claude model.`

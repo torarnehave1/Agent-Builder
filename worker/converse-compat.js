@@ -11,6 +11,7 @@
 //            produced and translated when the other family reads it.
 import { resolveChatProvider } from './chat-providers.js'
 import { sanitizeOpenAIJsonSchema, parseOpenAIToolArgs } from './agent-loop.js'
+import { callServerTool, getAccessToken } from './connectors.js'
 
 const MCP_URL = 'https://knowledge.vegvisr.org/mcp'
 const MAX_ROUNDS = 20
@@ -23,7 +24,7 @@ const SEARCH_TOOL = {
   function: {
     name: 'search_tools',
     description:
-      'Find tools of the VEGR.AI MCP server by what they do (e-mail, SMS, knowledge graphs, contacts, calendar, chat groups, images, video, Realtime meeting rooms). Returns the best matches with a one-line description; those tools can then be called directly, with their full input schema. Search before saying something cannot be done.',
+      'Find tools of the VEGR.AI MCP server and any connected services (Canva, Dropbox, Tripletex, Blotato, e-mail, SMS, knowledge graphs, contacts, calendar, chat groups, images, video, Realtime meeting rooms). Returns the best matches with a one-line description; those tools can then be called directly, with their full input schema. Search before saying something cannot be done.',
     parameters: { type: 'object', properties: { query: { type: 'string', description: 'What the tool should do, in a few words.' } }, required: ['query'] },
   },
 }
@@ -168,14 +169,28 @@ function loadedNames(turns) {
   return names
 }
 
-export async function runCompat({ env, auth, token, model, turns, save, send, system }) {
-  const provider = resolveChatProvider(model, env)
+export async function runCompat({ env, auth, token, model, turns, save, send, system, conn = null, providerOverride = null }) {
+  const provider = providerOverride || resolveChatProvider(model, env)
   if (!provider) throw new Error(`Unknown model "${model}".`)
   if (!provider.configured) throw new Error(provider.missing)
   send('model_choice', { model })
 
   const listed = await mcp(env, token, 'tools/list', {})
-  const catalog = Array.isArray(listed?.tools) ? listed.tools : []
+  const mcpCatalog = Array.isArray(listed?.tools) ? listed.tools : []
+  const connectorCatalog = []
+  for (const c of conn?.active || []) {
+    for (const t of c.tools || []) {
+      const prefixed = `${c.serverName}__${t.name}`
+      connectorCatalog.push({
+        name: prefixed,
+        description: `[${c.label}] ${t.description || t.line || t.name}`,
+        inputSchema: t.inputSchema || { type: 'object', properties: {} },
+        _connector: c,
+        _remoteName: t.name,
+      })
+    }
+  }
+  const catalog = [...mcpCatalog, ...connectorCatalog]
   const byName = new Map(catalog.map((t) => [t.name, t]))
   const loaded = loadedNames(turns).filter((n) => byName.has(n)).slice(-MAX_LOADED)
   const toolDefs = () => [
@@ -186,7 +201,7 @@ export async function runCompat({ env, auth, token, model, turns, save, send, sy
     }),
   ]
 
-  const messages = [{ role: 'system', content: system }, ...toCompatMessages(turns, { images: provider.name === 'openai' })]
+  const messages = [{ role: 'system', content: system }, ...toCompatMessages(turns, { images: provider.name === 'openai' || provider.name === 'azure' })]
   const usage = { input: 0, output: 0 }
   const keep = async (msg, extra) => {
     messages.push(msg)
@@ -223,7 +238,13 @@ export async function runCompat({ env, auth, token, model, turns, save, send, sy
     for (const call of calls) {
       const name = call.function?.name
       const input = parseOpenAIToolArgs(call.function?.arguments)
-      send('tool_call', { callId: call.id, tool: name === 'search_tools' ? 'tool_search' : name, input })
+      const entry = byName.get(name)
+      const shownTool = name === 'search_tools'
+        ? 'tool_search'
+        : entry?._connector
+          ? `${entry._connector.label}: ${entry._remoteName}`
+          : name
+      send('tool_call', { callId: call.id, tool: shownTool, input })
       let content
       let found
       let success = true
@@ -239,10 +260,30 @@ export async function runCompat({ env, auth, token, model, turns, save, send, sy
             ? JSON.stringify({ tools: hits.map((t) => ({ name: t.name, description: firstSentence(t.description) })), note: 'These tools are now available to call directly.' })
             : JSON.stringify({ tools: [], note: `Nothing matched "${input?.query || ''}". Try other words. The server has ${catalog.length} tools.` })
           send('tool_result', { callId: call.id, tool: 'tool_search', success: true, summary: found.join(', '), result: String(content).slice(0, 200000) })
-        } else if (!byName.has(name)) {
+        } else if (!entry) {
           success = false
-          content = JSON.stringify({ error: `No tool "${name}" on the VEGR.AI MCP server. Use search_tools to find the right one.` })
-          send('tool_result', { callId: call.id, tool: name, success: false, summary: `No tool "${name}"`, result: content })
+          content = JSON.stringify({ error: `No tool "${name}" available. Use search_tools to find the right one.` })
+          send('tool_result', { callId: call.id, tool: shownTool, success: false, summary: `No tool "${name}"`, result: content })
+        } else if (entry._connector) {
+          const c = entry._connector
+          let r
+          try {
+            r = await callServerTool(fetch, c.url, c.token, entry._remoteName, input)
+          } catch (e) {
+            if (e?.code !== 'unauthorized') throw e
+            const refreshed = await getAccessToken(env, auth.userId, c.id, {}, { force: true })
+            if (!refreshed) throw new Error(`${c.label} connection expired. Reconnect it under Tilkoblinger.`)
+            c.token = refreshed
+            r = await callServerTool(fetch, c.url, refreshed, entry._remoteName, input)
+          }
+          let out = resultText(r?.content) || (r?.structuredContent ? JSON.stringify(r.structuredContent) : '')
+          success = !r?.isError
+          if (out.length > MAX_RESULT_CHARS) {
+            out = out.slice(0, MAX_RESULT_CHARS) + `\n\n[THE RESULT WAS CUT HERE: ${out.length - MAX_RESULT_CHARS} more characters were not delivered. Do not guess what they contain. Call the tool again with a narrower request (a filter, a limit, one id).]`
+          }
+          content = out || '(the tool returned no text)'
+          const first = content.split('\n')[0]
+          send('tool_result', { callId: call.id, tool: shownTool, success, summary: first.length > 240 ? first.slice(0, 240) + '…' : first, result: String(content).slice(0, 200000) })
         } else {
           const r = await mcp(env, token, 'tools/call', { name, arguments: input && typeof input === 'object' ? input : {} })
           let out = resultText(r?.content) || (r?.structuredContent ? JSON.stringify(r.structuredContent) : '')
@@ -253,12 +294,12 @@ export async function runCompat({ env, auth, token, model, turns, save, send, sy
           }
           content = out || '(the tool returned no text)'
           const first = content.split('\n')[0]
-          send('tool_result', { callId: call.id, tool: name, success, summary: first.length > 240 ? first.slice(0, 240) + '…' : first, result: String(content).slice(0, 200000) })
+          send('tool_result', { callId: call.id, tool: shownTool, success, summary: first.length > 240 ? first.slice(0, 240) + '…' : first, result: String(content).slice(0, 200000) })
         }
       } catch (err) {
         success = false
         content = JSON.stringify({ error: err?.message || String(err) })
-        send('tool_result', { callId: call.id, tool: name, success: false, summary: err?.message || String(err), result: content })
+        send('tool_result', { callId: call.id, tool: shownTool, success: false, summary: err?.message || String(err), result: content })
       }
       await keep({ role: 'tool', tool_call_id: call.id, content }, found ? { found } : null)
     }

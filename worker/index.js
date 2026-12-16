@@ -28,6 +28,7 @@ import { VegvisrAgent } from './agent.js'
 import { buildFancyElement, buildSectionElement, buildWNoteElement, buildQuoteElement, buildHeaderImage, buildLeftsideImage, buildRightsideImage, buildYoutubeEmbed, extractYoutubeVideoId, imgixUrl, askGemmaSlot, sanitizeTitle } from './element-builders.js'
 import { buildCorsHeaders, applyCorsHeaders, resolveAuthorizedCaller, resolveAuthorizedCallerWithCredentials } from './auth.js'
 import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, CLIENT_METADATA_PATH as CONNECTOR_CLIENT_METADATA_PATH, clientMetadataUri as connectorClientMetadataUri, redirectUri as connectorRedirectUri, listConnections, describeServerTools, startConnect, finishConnect, connectWithApiKey, saveUserOAuthClient, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
+import { listUserAzureModels, saveUserAzureModel, deleteUserAzureModel } from './azure-models.js'
 import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js'
 import { handleConverse, handleConverseTurns, handleConverseUsage } from './converse.js'
 import { isEngine, transcribePieceCloudflare } from './server-transcribe.js'
@@ -764,6 +765,34 @@ export default {
         } catch (e) {
           return new Response(JSON.stringify({ error: e.message }), { status: 502, headers: corsHeaders })
         }
+      }
+
+      // ── Dynamic Azure Foundry / Azure OpenAI chat models (per user) ──
+      if (pathname === '/azure-models' && request.method === 'GET') {
+        const tok = (request.headers.get('X-API-Token') || '').trim()
+        const auth = tok ? await resolveAuthorizedCallerWithCredentials({ authToken: tok }, env) : await resolveAuthorizedCaller(request, env)
+        if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized — send X-API-Token.' }), { status: 401, headers: corsHeaders })
+        return new Response(JSON.stringify({ models: await listUserAzureModels(env, auth.userId) }), { headers: corsHeaders })
+      }
+      if (pathname === '/azure-models' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        const tok = (request.headers.get('X-API-Token') || body.authToken || '').trim()
+        const auth = tok ? await resolveAuthorizedCallerWithCredentials({ authToken: tok }, env) : await resolveAuthorizedCaller(request, env)
+        if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized — send X-API-Token.' }), { status: 401, headers: corsHeaders })
+        try {
+          const model = await saveUserAzureModel(env, auth.userId, body)
+          return new Response(JSON.stringify({ model }), { headers: corsHeaders })
+        } catch (err) {
+          return new Response(JSON.stringify({ error: err?.message || String(err) }), { status: 400, headers: corsHeaders })
+        }
+      }
+      if (pathname.startsWith('/azure-models/') && request.method === 'DELETE') {
+        const tok = (request.headers.get('X-API-Token') || '').trim()
+        const auth = tok ? await resolveAuthorizedCallerWithCredentials({ authToken: tok }, env) : await resolveAuthorizedCaller(request, env)
+        if (!auth?.userId) return new Response(JSON.stringify({ error: 'Unauthorized — send X-API-Token.' }), { status: 401, headers: corsHeaders })
+        const id = decodeURIComponent(pathname.slice('/azure-models/'.length))
+        const result = await deleteUserAzureModel(env, auth.userId, id)
+        return new Response(JSON.stringify(result), { headers: corsHeaders })
       }
 
       // ── Connectors (2026-12-03): the person's own remote MCP services (Dropbox …), read only. ──

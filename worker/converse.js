@@ -24,7 +24,8 @@ import { COMPACT_BETA, COMPACT_TRIGGER_TOKENS, DAILY_LIMIT_USD, DAILY_LIMIT_SUPE
 import { browserCommand, browserStatus } from './browser-bridge.js'
 import { runCompat, toClaudeMessages, mcp, resultText } from './converse-compat.js'
 import { closeDanglingCalls, pickMessageText, textifyForeignServerCalls, fitArgsToSchema } from './converse-messages.js'
-import { loadActiveConnectors, connectorServers, connectorToolsets, connectorCatalogBlock, connectorCompatNote } from './connectors.js'
+import { loadActiveConnectors, connectorServers, connectorToolsets, connectorCatalogBlock, connectorCompatCatalogBlock } from './connectors.js'
+import { isAzureModel, loadUserAzureModelForRun, createAzureProvider } from './azure-models.js'
 import { TOOL_DEFINITIONS } from './tool-definitions.js'
 import { executeTool } from './tool-executors.js'
 import { getGithubConnection } from './github.js'
@@ -149,10 +150,10 @@ async function recordUsage(env, userId, sessionId, model, usage) {
 // Access grants (vegr.ai Access panel, slice 2, 2026-12-01). user-keys-worker owns the grants, the on/off
 // switch and the assigned keys; it answers over the binding only (GET /access/check). Provider names are
 // user-keys-worker's: Gemini is 'google'.
-const PROVIDER_OF_PREFIX = [['openai/', 'openai'], ['grok/', 'grok'], ['gemini/', 'google'], ['kimi/', 'kimi']]
+const PROVIDER_OF_PREFIX = [['openai/', 'openai'], ['grok/', 'grok'], ['gemini/', 'google'], ['kimi/', 'kimi'], ['azure/', 'azure']]
 const providerOfModel = (model) => (PROVIDER_OF_PREFIX.find(([p]) => String(model).startsWith(p)) || [null, 'anthropic'])[1]
-const PROVIDER_LABEL = { anthropic: 'Claude (Anthropic)', openai: 'GPT (OpenAI)', grok: 'Grok', google: 'Gemini', kimi: 'Kimi' }
-const MODEL_LIKE = { anthropic: 'claude-%', openai: 'openai/%', grok: 'grok/%', google: 'gemini/%', kimi: 'kimi/%' }
+const PROVIDER_LABEL = { anthropic: 'Claude (Anthropic)', openai: 'GPT (OpenAI)', grok: 'Grok', google: 'Gemini', kimi: 'Kimi', azure: 'Azure Foundry' }
+const MODEL_LIKE = { anthropic: 'claude-%', openai: 'openai/%', grok: 'grok/%', google: 'gemini/%', kimi: 'kimi/%', azure: 'azure/%' }
 
 /**
  * May this user use this provider, and with which key? (user-keys-worker /access/check, binding only.)
@@ -530,18 +531,43 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
   if (!sessionId || typeof sessionId !== 'string') return json({ error: 'sessionId is required' }, 400)
   const userContent = typeof message === 'string' ? message.trim() : Array.isArray(message) ? message : null
   if (!userContent || (Array.isArray(userContent) && !userContent.length)) return json({ error: 'message is required' }, 400)
-  const compat = isOpenAICompatibleModel(askedModel)
+  const isAzure = isAzureModel(askedModel)
+  const compat = isAzure || isOpenAICompatibleModel(askedModel)
   // Access follows the key (architect, 2026-12-02): the user's own key (My keys) or one a Superadmin
   // gave them (Access). No key for the provider, no chat; the platform's keys never pay here.
   const provider = compat ? providerOfModel(askedModel) : 'anthropic'
+  let azureCfg = null
+  let azureProvider = null
+  if (isAzure) {
+    azureCfg = await loadUserAzureModelForRun(env, auth.userId, askedModel)
+    if (!azureCfg) {
+      return json({
+        error: `Azure-modellen "${askedModel}" ble ikke funnet. Legg den til under Mine nøkler → Azure.`,
+        code: 'unknown_azure_model', provider: 'azure',
+      }, 404)
+    }
+  }
   let access
   try {
     access = await checkProviderAccess(env, auth.userId, provider)
   } catch (e) {
-    console.error('[converse] access check failed — refusing', e?.message || e)
-    return json({ error: 'Tilgangen kunne ikke sjekkes akkurat nå. Prøv igjen om litt.', code: 'access_check_failed' }, 503)
+    if (isAzure && azureCfg?.ownKey) {
+      access = { granted: true, apiKey: null, dailyLimitUsd: null }
+    } else {
+      console.error('[converse] access check failed — refusing', e?.message || e)
+      return json({ error: 'Tilgangen kunne ikke sjekkes akkurat nå. Prøv igjen om litt.', code: 'access_check_failed' }, 503)
+    }
   }
-  if (!access.granted) {
+  if (isAzure) {
+    const effectiveAzureKey = azureCfg.ownKey || (access.granted && !access.keyMissing ? access.apiKey : null)
+    if (!effectiveAzureKey) {
+      return json({
+        error: 'Du har ingen nøkkel for Azure Foundry. Legg inn nøkkel på modellen eller under Mine nøkler → Azure.',
+        code: 'no_key', provider: 'azure',
+      }, 403)
+    }
+    azureProvider = createAzureProvider(azureCfg, effectiveAzureKey)
+  } else if (!access.granted) {
     return json({
       error: provider === 'kimi'
         ? 'Kimi har ingen egen nøkkel og er ikke tilgjengelig i chatten.'
@@ -624,7 +650,9 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
           turns: [...history, userTurn],
           save: (turn) => saveTurn(env, key, sessionId, auth.userId, turn),
           send,
-          system: `${SYSTEM_COMPAT}${catalogBlock(tools)}${connectorCompatNote(conn)}${rulesBlock(rules)}\n\nToday is ${today0} (UTC). The signed-in person is ${auth.email || auth.userId}.`,
+          conn,
+          providerOverride: azureProvider,
+          system: `${SYSTEM_COMPAT}${catalogBlock(tools)}${connectorCompatCatalogBlock(conn)}${rulesBlock(rules)}\n\nToday is ${today0} (UTC). The signed-in person is ${auth.email || auth.userId}.`,
         })
         usage.input += r.usage.input
         usage.output += r.usage.output
