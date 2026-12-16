@@ -396,6 +396,7 @@ export function createAzureProvider(modelCfg, apiKey, fetchFn = fetch) {
           headers: {
             'Content-Type': 'application/json',
             'x-api-key': apiKey,
+            'api-key': apiKey,
             'anthropic-version': '2023-06-01',
           },
           body: JSON.stringify(payload),
