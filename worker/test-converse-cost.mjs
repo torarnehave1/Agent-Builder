@@ -24,7 +24,11 @@ near(estimateCostUsd('claude-haiku-5-5', { input: 1, output: 1000, cacheRead: 10
 // Opus and Sonnet have one card.
 near(estimateCostUsd('claude-opus-5-5', { input: 10, output: 1000, cacheRead: 400_000, cacheWrite: 400_000 }),
   (10 * 4 + 1000 * 20 + 400_000 * 0.2 + 400_000 * 5) / 1e6)
-assert.equal(estimateCostUsd('openai/gpt-5.6-sol', { input: 10, output: 10 }), null)
+assert.ok(estimateCostUsd('openai/gpt-5.6-sol', { input: 1_000_000, output: 0 }) > 0, 'OpenAI GPT-5.6 Sol is priced')
+assert.ok(estimateCostUsd('grok/grok-4.5', { input: 1_000_000, output: 0 }) > 0, 'Grok 4.5 is priced')
+assert.ok(estimateCostUsd('gemini/gemini-2.5-pro', { input: 1_000_000, output: 0 }) > 0, 'Gemini 2.5 Pro is priced')
+assert.ok(estimateCostUsd('azure/claude-opus-5-5-fast', { input: 1_000_000, output: 0 }) > 0, 'Azure Opus is priced')
+assert.equal(estimateCostUsd('unknown-provider/model', { input: 10, output: 10 }), null)
 
 // One API response without compaction is one request.
 const plain = { input_tokens: 4, output_tokens: 300, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 2000 }
@@ -44,7 +48,10 @@ assert.equal(u.cacheRead, 190_000)
 near(u.costUsd, (4 * 0.1 + 300 * 0.5 + 40_000 * 0.01 + 2000 * 0.125) / 1e6 + (2 * 0.5 + 100 * 2.5 + 150_000 * 0.05) / 1e6)
 assert.equal(u.unpriced, false)
 const g = addResponseUsage(newUsage(), 'grok/grok-4.5', plain)
-assert.equal(g.unpriced, true)
+assert.equal(g.unpriced, false)
+assert.ok(g.costUsd > 0)
+const unk = addResponseUsage(newUsage(), 'unknown/model', plain)
+assert.equal(unk.unpriced, true)
 
 // The day the limit is for (2026-12-05: 45 messages, about four tool rounds each), on these settings:
 // each round reads the conversation up to the compaction trigger and writes a little new; five pauses

@@ -12,11 +12,14 @@
 import { resolveChatProvider } from './chat-providers.js'
 import { sanitizeOpenAIJsonSchema, parseOpenAIToolArgs } from './agent-loop.js'
 import { callServerTool, getAccessToken } from './connectors.js'
+import { MAX_TURN_COST_USD, estimateCostUsd } from './converse-cost.js'
 
 const MCP_URL = 'https://knowledge.vegvisr.org/mcp'
 const MAX_ROUNDS = 20
 const MAX_LOADED = 100
-const MAX_RESULT_CHARS = 60000
+const MAX_RESULT_CHARS = 24_000
+const OLD_TOOL_RESULT_CHARS = 800
+export const MAX_HISTORY_CHARS = 100_000
 const SEARCH_HITS = 8
 
 const SEARCH_TOOL = {
@@ -93,12 +96,84 @@ export const resultText = (content) =>
 /** True for a turn this file wrote. */
 export const isCompatTurn = (turn) => !!turn && turn.content && typeof turn.content === 'object' && !Array.isArray(turn.content) && turn.content.fmt === 'openai'
 
+const trimOld = (s) => {
+  const str = typeof s === 'string' ? s : JSON.stringify(s ?? '')
+  return str.length > OLD_TOOL_RESULT_CHARS
+    ? str.slice(0, OLD_TOOL_RESULT_CHARS) + '\n[… trimmed earlier tool result for cost control; re-call tool if needed]'
+    : str
+}
+
+/** Approximate character size of one OpenAI-format message. */
+const msgChars = (m) => {
+  if (!m) return 0
+  let n = typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content || '').length
+  if (Array.isArray(m.tool_calls)) n += JSON.stringify(m.tool_calls).length
+  return n
+}
+
+/**
+ * Keep compat/Azure requests within MAX_HISTORY_CHARS (~25k tokens) so a long thread can never
+ * replay 500k+ tokens on every tool round. Drops oldest historical turns first (preserving
+ * assistant+tool groups so no orphaned tool messages remain). Always keeps system + current turn.
+ */
+export function fitMessagesToBudget(messages, currentTurnStartIdx, maxChars = MAX_HISTORY_CHARS) {
+  if (!messages.length) return { messages, trimmed: false }
+  const sys = messages[0]?.role === 'system' ? [messages[0]] : []
+  const bodyStart = sys.length
+  const histEnd = Math.max(bodyStart, Math.min(currentTurnStartIdx, messages.length))
+  const history = messages.slice(bodyStart, histEnd)
+  const current = messages.slice(histEnd)
+
+  let total = history.reduce((a, m) => a + msgChars(m), 0) + current.reduce((a, m) => a + msgChars(m), 0)
+  if (total <= maxChars) return { messages, trimmed: false }
+
+  // Group history into atomic units so we never split assistant(tool_calls) from its tool responses
+  const units = []
+  for (let i = 0; i < history.length; i++) {
+    const m = history[i]
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      const group = [m]
+      while (i + 1 < history.length && history[i + 1].role === 'tool') group.push(history[++i])
+      units.push(group)
+    } else if (m.role === 'tool') {
+      // Orphaned tool message in old history — drop safely
+      continue
+    } else {
+      units.push([m])
+    }
+  }
+
+  let kept = units.flat()
+  total = kept.reduce((a, m) => a + msgChars(m), 0) + current.reduce((a, m) => a + msgChars(m), 0)
+  while (units.length && total > maxChars) {
+    const dropped = units.shift()
+    total -= dropped.reduce((a, m) => a + msgChars(m), 0)
+  }
+  kept = units.flat()
+  // Ensure history starts with a user message if non-empty
+  while (kept.length && kept[0].role !== 'user') kept.shift()
+
+  const notice = {
+    role: 'user',
+    content: '[Earlier messages in this long conversation were trimmed automatically to control token cost. If you need details from an earlier tool call, call the tool again.]',
+  }
+  return { messages: [...sys, notice, ...kept, ...current], trimmed: true }
+}
+
 /** Stored turns, as the messages an OpenAI-compatible model reads. */
 export function toCompatMessages(turns, { images }) {
   const out = []
-  for (const turn of turns) {
+  const recentCutoff = Math.max(0, turns.length - 4)
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i]
+    const isOld = i < recentCutoff
     if (isCompatTurn(turn)) {
-      out.push(turn.content.msg)
+      const m = turn.content.msg
+      if (isOld && m?.role === 'tool') {
+        out.push({ ...m, content: trimOld(m.content) })
+      } else {
+        out.push(m)
+      }
     } else if (turn.role === 'user') {
       if (typeof turn.content === 'string') out.push({ role: 'user', content: turn.content })
       else {
@@ -107,20 +182,26 @@ export function toCompatMessages(turns, { images }) {
           if (b.type === 'text') parts.push({ type: 'text', text: b.text })
           else if (b.type === 'image' && b.source?.type === 'url' && images) parts.push({ type: 'image_url', image_url: { url: b.source.url } })
           else if (b.type === 'document') parts.push({ type: 'text', text: '[A PDF was attached here. This model cannot read PDF files; say so if the answer depends on it.]' })
-          else if (b.type === 'tool_result') parts.push({ type: 'text', text: `[Result of a tool call${b.is_error ? ' — FAILED' : ''}]\n${resultText(b.content)}` })
+          else if (b.type === 'tool_result') {
+            const txt = resultText(b.content)
+            parts.push({ type: 'text', text: `[Result of a tool call${b.is_error ? ' — FAILED' : ''}]\n${isOld ? trimOld(txt) : txt}` })
+          }
         }
         out.push({ role: 'user', content: parts.every((p) => p.type === 'text') ? parts.map((p) => p.text).join('\n\n') : parts })
       }
     } else {
-      // A turn Claude made: its text, and what its tools returned, written out in full.
+      // A turn Claude made: its text, and what its tools returned (trimmed for older turns).
       const lines = []
       const names = new Map()
       for (const b of Array.isArray(turn.content) ? turn.content : []) {
         if (b.type === 'text' && b.text) lines.push(b.text)
         else if (b.type === 'mcp_tool_use' || b.type === 'tool_use') {
           names.set(b.id, b.name)
-          lines.push(`[Tool call: ${b.name}(${JSON.stringify(b.input || {})})]`)
-        } else if (b.type === 'mcp_tool_result') lines.push(`[Result of ${names.get(b.tool_use_id) || 'tool'}${b.is_error ? ' — FAILED' : ''}]\n${resultText(b.content)}`)
+          lines.push(`[Tool call: ${b.name}(${JSON.stringify(b.input || {}).slice(0, isOld ? 300 : 2000)})]`)
+        } else if (b.type === 'mcp_tool_result') {
+          const txt = resultText(b.content)
+          lines.push(`[Result of ${names.get(b.tool_use_id) || 'tool'}${b.is_error ? ' — FAILED' : ''}]\n${isOld ? trimOld(txt) : txt}`)
+        }
       }
       if (lines.length) out.push({ role: 'assistant', content: lines.join('\n\n') })
     }
@@ -169,7 +250,10 @@ function loadedNames(turns) {
   return names
 }
 
-export async function runCompat({ env, auth, token, model, turns, save, send, system, conn = null, providerOverride = null }) {
+export async function runCompat({
+  env, auth, token, model, turns, save, send, system,
+  conn = null, providerOverride = null, costModel = null, remainingBudgetUsd = null,
+}) {
   const provider = providerOverride || resolveChatProvider(model, env)
   if (!provider) throw new Error(`Unknown model "${model}".`)
   if (!provider.configured) throw new Error(provider.missing)
@@ -202,7 +286,11 @@ export async function runCompat({ env, auth, token, model, turns, save, send, sy
   ]
 
   const messages = [{ role: 'system', content: system }, ...toCompatMessages(turns, { images: provider.name === 'openai' || provider.name === 'azure' })]
-  const usage = { input: 0, output: 0 }
+  const currentTurnStartIdx = Math.max(1, messages.length - 1)
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 }
+  const priceKey = costModel || model
+  const turnCapUsd = remainingBudgetUsd != null ? Math.min(MAX_TURN_COST_USD, Math.max(0, remainingBudgetUsd)) : MAX_TURN_COST_USD
+  let compactedNotified = false
   const keep = async (msg, extra) => {
     messages.push(msg)
     await save({ role: msg.role, content: { fmt: 'openai', msg, ...(extra || {}) } })
@@ -210,10 +298,32 @@ export async function runCompat({ env, auth, token, model, turns, save, send, sy
 
   let said = false
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const { ok, status, data } = await provider.send({ userId: auth.userId, messages, tools: toolDefs(), requireUserKey: true })
+    if (round > 0 && usage.costUsd >= turnCapUsd) {
+      send('error', {
+        error: `Kostnadssperre nådd for denne meldingen ($${usage.costUsd.toFixed(2)} brukt av maks $${turnCapUsd.toFixed(2)}). Start en ny chat for å holde kostnaden lav, eller øk dagsgrensen under Tilgang.`,
+      })
+      return { usage, stopReason: 'cost_limit' }
+    }
+    const fitted = fitMessagesToBudget(messages, currentTurnStartIdx)
+    if (fitted.trimmed && !compactedNotified) {
+      compactedNotified = true
+      send('compacted', {})
+    }
+    const { ok, status, data } = await provider.send({ userId: auth.userId, messages: fitted.messages, tools: toolDefs(), requireUserKey: true })
     if (data?.usage) {
-      usage.input += data.usage.prompt_tokens || data.usage.input_tokens || 0
-      usage.output += data.usage.completion_tokens || data.usage.output_tokens || 0
+      const cachedRead = Number(data.usage.cache_read_input_tokens ?? data.usage.prompt_tokens_details?.cached_tokens ?? 0) || 0
+      const cachedWrite = Number(data.usage.cache_creation_input_tokens ?? 0) || 0
+      const rawIn = Number(data.usage.prompt_tokens ?? data.usage.input_tokens ?? 0) || 0
+      // OpenAI reports prompt_tokens INCLUDING cached_tokens; Anthropic reports input_tokens EXCLUDING cache reads.
+      const uncachedIn = data.usage.prompt_tokens_details?.cached_tokens != null ? Math.max(0, rawIn - cachedRead) : rawIn
+      const outTok = Number(data.usage.completion_tokens ?? data.usage.output_tokens ?? 0) || 0
+      const roundU = { input: uncachedIn, output: outTok, cacheRead: cachedRead, cacheWrite: cachedWrite }
+      usage.input += roundU.input
+      usage.output += roundU.output
+      usage.cacheRead += roundU.cacheRead
+      usage.cacheWrite += roundU.cacheWrite
+      const roundCost = estimateCostUsd(priceKey, roundU)
+      if (roundCost != null) usage.costUsd += roundCost
     }
     if (!ok) {
       const detail = typeof data?.error === 'string' ? data.error : JSON.stringify(data?.error || data || {})

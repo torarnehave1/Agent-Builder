@@ -355,11 +355,26 @@ export function openAiToAnthropicPayload({ deployment, messages, tools, maxToken
       description: t.function.description || t.function.name,
       input_schema: t.function.parameters || { type: 'object', properties: {} },
     }))
+  if (anthropicTools.length) {
+    anthropicTools[anthropicTools.length - 1].cache_control = { type: 'ephemeral' }
+  }
+
+  // Mark the last block of the last user message as cacheable so multi-round tool loops
+  // read the prefix from cache (~90% cheaper and doesn't burn UncachedInputTokens quota).
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (out[i].role === 'user' && Array.isArray(out[i].content) && out[i].content.length) {
+      const lastBlock = out[i].content[out[i].content.length - 1]
+      out[i].content[out[i].content.length - 1] = { ...lastBlock, cache_control: { type: 'ephemeral' } }
+      break
+    }
+  }
 
   return {
     model: deployment,
     max_tokens: maxTokens,
-    ...(systemParts.length ? { system: systemParts.join('\n\n') } : {}),
+    ...(systemParts.length
+      ? { system: [{ type: 'text', text: systemParts.join('\n\n'), cache_control: { type: 'ephemeral' } }] }
+      : {}),
     messages: out,
     ...(anthropicTools.length ? { tools: anthropicTools } : {}),
   }
@@ -387,6 +402,8 @@ export function anthropicToOpenAiResponse(data) {
     usage: {
       prompt_tokens: Number(data?.usage?.input_tokens) || 0,
       completion_tokens: Number(data?.usage?.output_tokens) || 0,
+      cache_read_input_tokens: Number(data?.usage?.cache_read_input_tokens) || 0,
+      cache_creation_input_tokens: Number(data?.usage?.cache_creation_input_tokens) || 0,
     },
   }
 }

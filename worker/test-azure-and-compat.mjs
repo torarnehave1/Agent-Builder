@@ -9,6 +9,7 @@ import {
   openAiToAnthropicPayload, anthropicToOpenAiResponse, createAzureProvider,
 } from './azure-models.js'
 import { connectorCompatCatalogBlock } from './connectors.js'
+import { fitMessagesToBudget, toCompatMessages } from './converse-compat.js'
 
 function d1() {
   const db = new DatabaseSync(':memory:')
@@ -129,11 +130,14 @@ const payload = openAiToAnthropicPayload({
   ],
   tools: [{ type: 'function', function: { name: 'canva__export_design', description: 'Export', parameters: { type: 'object', properties: { designId: { type: 'string' } } } } }],
 })
-assert.equal(payload.system, 'You are helpful.')
+assert.equal(payload.system[0].text, 'You are helpful.')
+assert.deepEqual(payload.system[0].cache_control, { type: 'ephemeral' }, 'system prompt cached')
+assert.deepEqual(payload.tools[0].cache_control, { type: 'ephemeral' }, 'tools cached')
 assert.equal(payload.messages.length, 3)
 assert.equal(payload.messages[1].content[0].type, 'tool_use')
 assert.deepEqual(payload.messages[1].content[0].input, { designId: 'DAFbebK4twQ' })
 assert.equal(payload.messages[2].content[0].type, 'tool_result')
+assert.deepEqual(payload.messages[2].content[0].cache_control, { type: 'ephemeral' }, 'last user/tool_result cached')
 assert.equal(payload.tools[0].name, 'canva__export_design')
 
 const back = anthropicToOpenAiResponse({
@@ -141,12 +145,14 @@ const back = anthropicToOpenAiResponse({
     { type: 'text', text: 'Done!' },
     { type: 'tool_use', id: 'tu_2', name: 'search_tools', input: { query: 'canva' } },
   ],
-  usage: { input_tokens: 120, output_tokens: 45 },
+  usage: { input_tokens: 120, output_tokens: 45, cache_read_input_tokens: 50000, cache_creation_input_tokens: 2000 },
 })
 assert.equal(back.choices[0].message.content, 'Done!')
 assert.equal(back.choices[0].message.tool_calls[0].function.name, 'search_tools')
 assert.equal(back.usage.prompt_tokens, 120)
 assert.equal(back.usage.completion_tokens, 45)
+assert.equal(back.usage.cache_read_input_tokens, 50000)
+assert.equal(back.usage.cache_creation_input_tokens, 2000)
 
 // Mock Azure Anthropic fetch
 let captured = null
@@ -183,5 +189,24 @@ const compatBlock = connectorCompatCatalogBlock({
 })
 assert.match(compatBlock, /canva__export_design/)
 assert.match(compatBlock, /READ ONLY/)
+
+// 6. Cost control: old tool results trimmed + hard sliding window cap in converse-compat
+const hugeTurns = []
+for (let i = 0; i < 10; i++) {
+  hugeTurns.push({ role: 'user', content: `Turn ${i}` })
+  hugeTurns.push({
+    role: 'assistant',
+    content: [
+      { type: 'mcp_tool_use', id: `t_${i}`, name: 'search-designs', input: { query: 'x' } },
+      { type: 'mcp_tool_result', tool_use_id: `t_${i}`, content: [{ type: 'text', text: 'A'.repeat(20_000) }] },
+    ],
+  })
+}
+const compatMsgs = toCompatMessages(hugeTurns, { images: true })
+assert.ok(compatMsgs[1].content.length < 2000, 'old tool result trimmed to control cost')
+const fitted = fitMessagesToBudget([{ role: 'system', content: 'sys' }, ...compatMsgs], compatMsgs.length, 4000)
+assert.equal(fitted.trimmed, true)
+assert.ok(fitted.messages.length < compatMsgs.length + 1, 'oldest turns dropped when over budget')
+assert.equal(fitted.messages[0].role, 'system')
 
 console.log('test-azure-and-compat: all passed')

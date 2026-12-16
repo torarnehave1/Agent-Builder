@@ -652,13 +652,15 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
           send,
           conn,
           providerOverride: azureProvider,
+          costModel: azureCfg ? `azure/${azureCfg.deployment}` : model,
+          remainingBudgetUsd: Math.max(0, limit - spent),
           system: `${SYSTEM_COMPAT}${catalogBlock(tools)}${connectorCompatCatalogBlock(conn)}${rulesBlock(rules)}\n\nToday is ${today0} (UTC). The signed-in person is ${auth.email || auth.userId}.`,
         })
         usage.input += r.usage.input
         usage.output += r.usage.output
         usage.cacheRead += r.usage.cacheRead || 0
         usage.cacheWrite += r.usage.cacheWrite || 0
-        usage.unpriced = true // GPT, Grok, Gemini, Kimi: no prices in this repo
+        usage.costUsd += r.usage.costUsd || 0
         if (r.stopReason === 'pause_turn') send('error', { error: 'The work is not finished: it stopped after many tool steps. Ask it to continue.' })
         await sendUsage()
         send('done', { stopReason: r.stopReason })
