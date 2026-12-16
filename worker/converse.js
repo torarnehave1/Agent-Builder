@@ -43,6 +43,13 @@ const MAX_RESUMES = 14 // a round ends on pause_turn (the API's own tool loop, 1
 const MAX_ROW_BYTES = 1_500_000 // a D1 value holds 2 MB
 export { DAILY_LIMIT_USD, DAILY_LIMIT_SUPERADMIN_USD, PRICES, estimateCostUsd } from './converse-cost.js'
 
+/** Enforce the user's daily USD spend limit on routes outside /converse (e.g. /chat). */
+export async function checkDailyBudget(env, userId, role) {
+  const limit = role === 'Superadmin' ? DAILY_LIMIT_SUPERADMIN_USD : DAILY_LIMIT_USD
+  const spent = await spentToday(env, userId).catch(() => 0)
+  return { ok: spent < limit, spentUsd: spent, limitUsd: limit }
+}
+
 // ── Per-user rules (2026-11-25) ───────────────────────────────────────────
 // A person's own rules live in a graph they own, tagged with this metaArea. Each turn the graph is
 // read with the person's own token (so only their own graph can ever be found) and its nodes are

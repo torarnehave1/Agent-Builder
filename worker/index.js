@@ -30,7 +30,7 @@ import { buildCorsHeaders, applyCorsHeaders, resolveAuthorizedCaller, resolveAut
 import { CALLBACK_PATH as CONNECTOR_CALLBACK_PATH, CLIENT_METADATA_PATH as CONNECTOR_CLIENT_METADATA_PATH, clientMetadataUri as connectorClientMetadataUri, redirectUri as connectorRedirectUri, listConnections, describeServerTools, startConnect, finishConnect, connectWithApiKey, saveUserOAuthClient, disconnect as disconnectConnector, safeReturnTo as safeConnectorReturnTo } from './connectors.js'
 import { listUserAzureModels, saveUserAzureModel, deleteUserAzureModel, copyUserAzureModels } from './azure-models.js'
 import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js'
-import { handleConverse, handleConverseTurns, handleConverseUsage } from './converse.js'
+import { handleConverse, handleConverseTurns, handleConverseUsage, checkDailyBudget } from './converse.js'
 import { isEngine, transcribePieceCloudflare } from './server-transcribe.js'
 import { handleWorldCustomer, commerceContext } from './world-customer.js'
 import { handleWorldContacts, mayHoldContacts, worldOriginCors, listWorldContacts, searchWorldContacts, createWorldContact } from './world-contacts.js'
@@ -2768,6 +2768,15 @@ export default {
           return new Response(JSON.stringify({
             error: 'messages[] is required'
           }), { status: 400, headers: corsHeaders })
+        }
+        const budget = await checkDailyBudget(env, effectiveUserId, authContext.role)
+        if (!budget.ok) {
+          return new Response(JSON.stringify({
+            error: `Daglig grense nådd: $${budget.spentUsd.toFixed(2)} brukt av $${budget.limitUsd.toFixed(2)} i dag (UTC). Prøv igjen i morgen, eller øk grensen under Tilgang.`,
+            code: 'daily_limit',
+            spentUsd: budget.spentUsd,
+            limitUsd: budget.limitUsd,
+          }), { status: 429, headers: corsHeaders })
         }
 
         let systemPrompt = CHAT_SYSTEM_PROMPT
