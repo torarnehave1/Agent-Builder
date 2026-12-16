@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import {
   isAzureModel, validateAzureEndpoint, detectApiFormat, resolveAzureRequestUrl,
-  listUserAzureModels, saveUserAzureModel, deleteUserAzureModel, loadUserAzureModelForRun,
+  listUserAzureModels, saveUserAzureModel, deleteUserAzureModel, copyUserAzureModels, loadUserAzureModelForRun,
   openAiToAnthropicPayload, anthropicToOpenAiResponse, createAzureProvider,
 } from './azure-models.js'
 import { connectorCompatCatalogBlock } from './connectors.js'
@@ -155,9 +155,15 @@ assert.equal(captured.url, 'https://vegrai.services.ai.azure.com/anthropic/v1/me
 assert.equal(captured.headers['x-api-key'], 'az-secret-key-123')
 assert.equal(res.data.choices[0].message.content, 'Hei fra Azure Claude!')
 
-// 4. Delete
+// 4. Copy to another user (Superadmin sharing) & delete
+const copied = await copyUserAzureModels(env, 'user-1', 'user-stine')
+assert.equal(copied.copied, 2)
+assert.equal(copied.models.length, 2)
+const stineRun = await loadUserAzureModelForRun(env, 'user-stine', 'azure/claude-opus-5-5-fast')
+assert.equal(stineRun.ownKey, 'az-secret-key-123', 'encrypted key copied cleanly to target user')
 assert.deepEqual(await deleteUserAzureModel(env, 'user-1', 'gpt-5.2'), { removed: true })
 assert.equal((await listUserAzureModels(env, 'user-1')).length, 1)
+assert.equal((await listUserAzureModels(env, 'user-stine')).length, 2, 'deleting on source keeps target intact')
 
 // 5. connectorCompatCatalogBlock exposes prefixed tool names for OpenAI/Azure models
 const compatBlock = connectorCompatCatalogBlock({

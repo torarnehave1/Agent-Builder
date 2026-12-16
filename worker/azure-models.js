@@ -224,6 +224,38 @@ export async function deleteUserAzureModel(env, userId, id) {
   return { removed: true }
 }
 
+/** Copy all of one user's Azure chat models (including their encrypted keys) to another user.
+ *  Superadmin only (enforced by caller). Existing models with the same id are updated. */
+export async function copyUserAzureModels(env, fromUserId, toUserId) {
+  if (!env?.DB) throw new Error('Database not configured.')
+  if (!fromUserId || !toUserId) throw new Error('fromUserId and toUserId are required.')
+  if (fromUserId === toUserId) throw new Error('Source and target user cannot be the same.')
+  await ensureTable(env.DB)
+  const { results } = await env.DB
+    .prepare('SELECT id, name, endpoint, deployment, api_format, iv, ciphertext FROM user_azure_models WHERE user_id = ?1')
+    .bind(fromUserId)
+    .all()
+  const rows = results || []
+  for (const r of rows) {
+    await env.DB
+      .prepare(
+        `INSERT INTO user_azure_models (user_id, id, name, endpoint, deployment, api_format, iv, ciphertext, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'))
+         ON CONFLICT(user_id, id) DO UPDATE SET
+           name = excluded.name,
+           endpoint = excluded.endpoint,
+           deployment = excluded.deployment,
+           api_format = excluded.api_format,
+           iv = excluded.iv,
+           ciphertext = excluded.ciphertext,
+           updated_at = datetime('now')`,
+      )
+      .bind(toUserId, r.id, r.name, r.endpoint, r.deployment, r.api_format, r.iv, r.ciphertext)
+      .run()
+  }
+  return { copied: rows.length, models: await listUserAzureModels(env, toUserId) }
+}
+
 export async function loadUserAzureModelForRun(env, userId, modelId) {
   if (!env?.DB || !userId || !isAzureModel(modelId)) return null
   await ensureTable(env.DB)
