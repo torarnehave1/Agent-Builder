@@ -26,7 +26,7 @@ const platform = listOf('PLATFORM_SUBDOMAIN_ZONES')
 check('both zone lists are readable from source', Array.isArray(shared) && Array.isArray(platform), `shared=${shared} platform=${platform}`)
 
 // Worlds known to run in their own Cloudflare account. Add a domain here when it moves out.
-const OWN_ACCOUNT_WORLDS = ['nibi.no', 'vegr.ai', 'alivenesslab.org', 'universi.no', 'iamazing.page']
+const OWN_ACCOUNT_WORLDS = ['nibi.no', 'vegr.ai', 'alivenesslab.org', 'universi.no', 'iamazing.page', 'slowyou.training']
 
 for (const domain of OWN_ACCOUNT_WORLDS) {
   check(`${domain} is not in SHARED_BRAND_ZONES`, !shared.includes(domain),
