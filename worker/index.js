@@ -37,6 +37,7 @@ import { handleWorldContacts, mayHoldContacts, worldOriginCors, listWorldContact
 import { handleWorldReports } from './world-reports.js'
 import { handleWorldPayments } from './world-payments.js'
 import { handleWorldProducts } from './world-products.js'
+import { handleWorldAdmins } from './world-admins.js'
 import { handleWorldCourse } from './world-course.js'
 import { buildImageInput, imageBytesFrom, imageModelInput, sniffImageType } from './image-models.js'
 import { buildGithubAuthorizeUrl, exchangeGithubCode, saveGithubConnection, getGithubConnection, disconnectGithub, setGithubReadOnly, disconnectGithubByAccountLogin, disconnectGithubByInstallationId, verifyGithubWebhookSignature } from './github.js'
@@ -2509,6 +2510,12 @@ export default {
         if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: wc })
         return handleWorldProducts(request, env, url, wc, resolveAuthorizedCaller, { mayHold: mayHoldContacts, contextFor: commerceContext })
       }
+      // A World's delegated admins (stored in the founder's own Cloudflare D1: world_admins).
+      if (pathname === '/world-admins' || pathname.startsWith('/world-admins/')) {
+        const wc = await worldOriginCors(request, env, corsHeaders)
+        if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: wc })
+        return handleWorldAdmins(request, env, url, wc, resolveAuthorizedCaller, { mayHold: mayHoldContacts, contextFor: commerceContext })
+      }
       // A World's private reports (the sales dashboard): founder, account holder or system owner only.
       if (pathname.startsWith('/world-reports/')) {
         const wc = await worldOriginCors(request, env, corsHeaders)
@@ -4552,26 +4559,34 @@ export default {
         }), { headers: corsHeaders })
       }
 
-      // GET /agents — List all active agents
+      // GET /agents — List active agents (optionally filtered by owner email)
       if (pathname === '/agents' && request.method === 'GET') {
-        const { results } = await env.DB.prepare(
-          `SELECT id, name, description, avatar_url, model, tools, is_active
-           FROM agent_configs WHERE is_active = 1 ORDER BY name`
-        ).all()
+        const emailFilter = (url.searchParams.get('email') || '').trim().toLowerCase()
+        const { results } = emailFilter
+          ? await env.DB.prepare(
+              `SELECT id, name, description, avatar_url, model, tools, is_active, created_by, metadata
+               FROM agent_configs
+               WHERE is_active = 1 AND LOWER(COALESCE(created_by, '')) = ?1
+               ORDER BY name`
+            ).bind(emailFilter).all()
+          : await env.DB.prepare(
+              `SELECT id, name, description, avatar_url, model, tools, is_active, created_by, metadata
+               FROM agent_configs WHERE is_active = 1 ORDER BY name`
+            ).all()
         return new Response(JSON.stringify({ agents: results || [] }), { headers: corsHeaders })
       }
 
       // POST /agents — Create a new agent
       if (pathname === '/agents' && request.method === 'POST') {
         const body = await request.json()
-        const { name, description, system_prompt, model, max_tokens, temperature, tools, metadata, avatar_url } = body
+        const { name, description, system_prompt, model, max_tokens, temperature, tools, metadata, avatar_url, created_by } = body
         if (!name) {
           return new Response(JSON.stringify({ error: 'name is required' }), { status: 400, headers: corsHeaders })
         }
         const id = `agent_${crypto.randomUUID().slice(0, 8)}`
         await env.DB.prepare(
-          `INSERT INTO agent_configs (id, name, description, system_prompt, model, max_tokens, temperature, tools, metadata, is_active, avatar_url)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10)`
+          `INSERT INTO agent_configs (id, name, description, system_prompt, model, max_tokens, temperature, tools, metadata, is_active, avatar_url, created_by)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?11)`
         ).bind(
           id,
           name,
@@ -4582,7 +4597,8 @@ export default {
           temperature ?? 0.3,
           JSON.stringify(tools || []),
           JSON.stringify(metadata || {}),
-          avatar_url || null
+          avatar_url || null,
+          created_by ? String(created_by).trim().toLowerCase() : null
         ).run()
         return new Response(JSON.stringify({ id, name, created: true }), { status: 201, headers: corsHeaders })
       }

@@ -20,6 +20,7 @@
 // Auth: Authorization: Bearer <emailVerificationToken> or X-API-Token.
 
 import { commerceContext, commerceQuery } from './world-customer.js'
+import { isDelegatedWorldAdmin } from './world-admins.js'
 
 export const CONTACT_COLUMNS = ['full_name', 'first_name', 'middle_name', 'last_name', 'nickname', 'birthday',
   'notes', 'photo', 'labels', 'emails', 'phones', 'addresses', 'websites', 'organization']
@@ -61,9 +62,10 @@ export async function worldContactsProfile(env, domain) {
   return { profile, stored: Boolean(row) }
 }
 
-// Founder, account holder or system owner of `domain` — the only callers who may see or change its
-// contacts. Same result shape as mayBuildIn so the handler reads the same.
-export async function mayHoldContacts(env, who, domain) {
+// Founder, account holder, system owner, OR active delegated admin in the founder's own D1
+// (`world_admins` in world-commerce-<stem>) — the only callers who may see or change its
+// contacts, products, payments and reports.
+export async function mayHoldContacts(env, who, domain, deps = {}) {
   const d = String(domain || '').trim().toLowerCase()
   if (!d) return { ok: false, status: 400, error: 'world is required, e.g. sodesign.no' }
   const wf = await env.DB.prepare('SELECT founder_email, account_holder_email FROM world_founders WHERE LOWER(domain) = ? ORDER BY created_at LIMIT 1').bind(d).first().catch(() => null)
@@ -72,17 +74,22 @@ export async function mayHoldContacts(env, who, domain) {
   if (!me) return { ok: false, status: 401, error: 'not signed in' }
   const isMember = [wf.founder_email, wf.account_holder_email].some((e) => e && String(e).toLowerCase() === me)
   const isOwner = isMember || Boolean(await env.DB.prepare('SELECT 1 AS ok FROM system_owners WHERE LOWER(email) = ? LIMIT 1').bind(me).first().catch(() => null))
-  if (!isOwner) return { ok: false, status: 403, error: `only ${d}'s founder, its account holder or the system owner may see its contacts` }
-  return { ok: true, domain: d, founderEmail: String(wf.founder_email || '').toLowerCase() }
+  if (isOwner) return { ok: true, domain: d, founderEmail: String(wf.founder_email || '').toLowerCase() }
+  const delegated = await isDelegatedWorldAdmin(env, d, me, deps)
+  if (delegated.isAdmin) {
+    return { ok: true, domain: d, founderEmail: String(wf.founder_email || '').toLowerCase(), delegatedRole: delegated.role }
+  }
+  return { ok: false, status: 403, error: `only ${d}'s founder, its account holder, a delegated World admin or the system owner may access ${d}` }
 }
 
-// founder | holder | operator (the system owner working on the World's behalf)
+// founder | holder | operator | admin (delegated in founder's own D1)
 async function relationTo(env, who, domain) {
   const wf = await env.DB.prepare('SELECT founder_email, account_holder_email FROM world_founders WHERE LOWER(domain) = ? ORDER BY created_at LIMIT 1').bind(domain).first().catch(() => null)
   const me = String(who.email || '').toLowerCase()
   if (wf && String(wf.founder_email || '').toLowerCase() === me) return 'founder'
   if (wf && String(wf.account_holder_email || '').toLowerCase() === me) return 'holder'
-  return 'operator'
+  const isSys = Boolean(await env.DB.prepare('SELECT 1 AS ok FROM system_owners WHERE LOWER(email) = ? LIMIT 1').bind(me).first().catch(() => null))
+  return isSys ? 'operator' : 'admin'
 }
 
 export function effectiveFeatures(profile, relation) {
