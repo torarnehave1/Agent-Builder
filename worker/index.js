@@ -33,7 +33,7 @@ import { BrowserBridge, handleBrowserWs, browserDiag } from './browser-bridge.js
 import { handleConverse, handleConverseTurns, handleConverseUsage, checkDailyBudget } from './converse.js'
 import { isEngine, transcribePieceCloudflare } from './server-transcribe.js'
 import { handleWorldCustomer, commerceContext } from './world-customer.js'
-import { handleWorldContacts, mayHoldContacts, worldOriginCors, listWorldContacts, searchWorldContacts, createWorldContact } from './world-contacts.js'
+import { handleWorldContacts, mayHoldContacts, worldOriginCors, listWorldContacts, searchWorldContacts, createWorldContact, mutateWorldContactLabels } from './world-contacts.js'
 import { handleWorldReports } from './world-reports.js'
 import { handleWorldPayments } from './world-payments.js'
 import { handleWorldProducts } from './world-products.js'
@@ -3740,6 +3740,47 @@ export default {
         } catch (e) {
           const status = e.status || (/requires name, email, and phone/.test(e.message) ? 400
             : /contacts table/i.test(e.message) ? 404 : 500)
+          return new Response(JSON.stringify({ success: false, error: e.message }), { status, headers: corsHeaders })
+        }
+      }
+
+      // POST /contacts/labels — add, remove, set, rename, or delete labels on the caller's OWN
+      // ContactHub contacts (personal Drizzle table or their World's contacts database).
+      if (pathname === '/contacts/labels' && request.method === 'POST') {
+        const callerAuth = await resolveCallerAuth(request, env)
+        if (!callerAuth.token) {
+          return new Response(JSON.stringify({ error: callerAuth.error }), { status: 401, headers: corsHeaders })
+        }
+        const body = await request.json().catch(() => ({}))
+        const pick = (k) => (typeof body[k] === 'string' && body[k].trim() ? body[k].trim() : undefined)
+        const requestedWorld = pick('world')?.toLowerCase() || null
+        const who = { email: callerAuth.email || '', role: '' }
+        const labelArgs = {
+          action: pick('action'),
+          contactId: pick('contactId'),
+          contactIds: Array.isArray(body.contactIds) ? body.contactIds : undefined,
+          label: pick('label'),
+          labels: Array.isArray(body.labels) || typeof body.labels === 'string' ? body.labels : undefined,
+          fromLabel: pick('fromLabel'),
+          toLabel: pick('toLabel'),
+        }
+        try {
+          if (requestedWorld) {
+            const wr = await mutateWorldContactLabels(env, who, { world: requestedWorld, ...labelArgs })
+            return new Response(JSON.stringify(wr), { headers: corsHeaders })
+          }
+          try {
+            const r = await executeTool('update_contact_labels', { userId: callerAuth.userId, ...labelArgs }, env, {})
+            return new Response(JSON.stringify(r), { headers: corsHeaders })
+          } catch (e) {
+            if (/contacts table/i.test(e.message)) {
+              const wr = await mutateWorldContactLabels(env, who, labelArgs)
+              if (wr) return new Response(JSON.stringify(wr), { headers: corsHeaders })
+            }
+            throw e
+          }
+        } catch (e) {
+          const status = e.status || (/contacts table/i.test(e.message) ? 404 : 500)
           return new Response(JSON.stringify({ success: false, error: e.message }), { status, headers: corsHeaders })
         }
       }

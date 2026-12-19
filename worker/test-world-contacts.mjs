@@ -256,6 +256,112 @@ const c = (name, email, labels, extra = {}) => ({ fullName: name, firstName: nam
   let strangerErr = null
   try { await listWorldContacts(env, stranger, { world: 'sodesign.no' }) } catch (e) { strangerErr = e }
   check('stranger with explicit world is refused (403)', strangerErr && strangerErr.status === 403, String(strangerErr))
+
+  // 2026-12-19: /world-contacts/labels + mutateWorldContactLabels (add, remove, set, rename, delete)
+  const { mutateWorldContactLabels } = await import(path.join(tmp, 'world-contacts.js'))
+  const synId = created.contactId
+  const kariId = founderDb.prepare(`SELECT id FROM contacts WHERE email = 'kari@example.com'`).get().id
+
+  // 1. add (case-insensitive dedupe + strip leading '#')
+  const added = await call('POST', '/world-contacts/labels', as('stine.oksvold@gmail.com'), {
+    world: 'sodesign.no', action: 'add', contactId: synId, labels: ['#VIP', 'aktive kunder', 'Årskort'],
+  })
+  check('labels add: adds new labels, strips #, dedupes case-insensitively',
+    added.status === 200 && added.body.updated === 1
+    && JSON.stringify(added.body.contact?.labels) === JSON.stringify(['Aktive kunder', 'Strikkevenner', 'VIP', 'Årskort']),
+    JSON.stringify(added))
+
+  // 2. remove (single + bulk, case-insensitive)
+  const removed = await call('POST', '/world-contacts/labels', as('stine.oksvold@gmail.com'), {
+    world: 'sodesign.no', action: 'remove', contactIds: [synId, kariId], label: 'vip',
+  })
+  const synAfterRm = JSON.parse(founderDb.prepare('SELECT labels FROM contacts WHERE id = ?').get(synId).labels)
+  check('labels remove: bulk removes case-insensitively and updates only changed rows',
+    removed.status === 200 && removed.body.matched === 2 && removed.body.updated === 1 && !synAfterRm.includes('VIP'),
+    JSON.stringify({ removed, synAfterRm }))
+
+  // 3. rename Unicode label (case-insensitive Norwegian Årskort -> Årsmedlem)
+  const renUnicode = await call('POST', '/world-contacts/labels', as('stine.oksvold@gmail.com'), {
+    world: 'sodesign.no', action: 'rename', fromLabel: 'årskort', toLabel: 'Årsmedlem',
+  })
+  const synAfterUni = JSON.parse(founderDb.prepare('SELECT labels FROM contacts WHERE id = ?').get(synId).labels)
+  check('labels rename: folds Norwegian Unicode label case-insensitively',
+    renUnicode.status === 200 && renUnicode.body.updated === 1 && synAfterUni.includes('Årsmedlem') && !synAfterUni.includes('Årskort'),
+    JSON.stringify({ renUnicode, synAfterUni }))
+
+  // 4. rename with merge dedupe + bulk 250+ rows under 100 KB per SQL statement
+  // Give Kari both 'Kurs' and 'Fagkurs' first so rename 'Kurs' -> 'Fagkurs' tests merge-dedupe.
+  await call('POST', '/world-contacts/labels', OWNER, { world: 'sodesign.no', action: 'add', contactId: kariId, label: 'Fagkurs' })
+  queries.length = 0
+  const renBulk = await call('POST', '/world-contacts/labels', as('stine.oksvold@gmail.com'), {
+    world: 'sodesign.no', action: 'rename', fromLabel: 'Kurs', toLabel: 'Fagkurs',
+  })
+  const kariAfterRen = JSON.parse(founderDb.prepare('SELECT labels FROM contacts WHERE id = ?').get(kariId).labels)
+  const updateStmts = queries.filter((q) => /^UPDATE contacts SET labels = CASE id/.test(q))
+  check('labels rename: bulk updates 250+ contacts under 100 KB and merges duplicates cleanly',
+    renBulk.status === 200 && renBulk.body.updated >= 250 && updateStmts.length >= 1 && updateStmts.every((q) => q.length < 100_000)
+    && kariAfterRen.filter((l) => l === 'Fagkurs').length === 1 && !kariAfterRen.includes('Kurs'),
+    JSON.stringify({ renBulk, kariAfterRen, stmts: updateStmts.length }))
+
+  // 5. delete globally (contacts themselves remain intact!)
+  const countBeforeDel = founderDb.prepare('SELECT COUNT(*) AS n FROM contacts').get().n
+  const delLabel = await call('POST', '/world-contacts/labels', as('stine.oksvold@gmail.com'), {
+    world: 'sodesign.no', action: 'delete', label: 'Fagkurs',
+  })
+  const countAfterDel = founderDb.prepare('SELECT COUNT(*) AS n FROM contacts').get().n
+  const remFagkurs = founderDb.prepare(`SELECT COUNT(*) AS n FROM contacts WHERE EXISTS (SELECT 1 FROM json_each(labels) WHERE value = 'Fagkurs')`).get().n
+  check('labels delete: removes label from all contacts without deleting contacts',
+    delLabel.status === 200 && delLabel.body.updated >= 250 && countAfterDel === countBeforeDel && remFagkurs === 0,
+    JSON.stringify({ delLabel, countBeforeDel, countAfterDel, remFagkurs }))
+
+  // 6. set (including clearing to empty array) + mutateWorldContactLabels auto-resolving founder world
+  const setCleared = await mutateWorldContactLabels(env, stine, { action: 'set', contactId: synId, labels: [] })
+  check('mutateWorldContactLabels auto-resolves founder World and supports set []',
+    setCleared && setCleared.success && setCleared.world === 'sodesign.no' && setCleared.updated === 1 && setCleared.contact.labels.length === 0,
+    JSON.stringify(setCleared))
+
+  // 7. Error & access checks (404, 400, 403)
+  const notFound = await call('POST', '/world-contacts/labels', OWNER, { world: 'sodesign.no', action: 'add', contactId: 'does-not-exist', label: 'X' })
+  check('labels add on missing contactId → 404', notFound.status === 404, JSON.stringify(notFound))
+  const badAct = await call('POST', '/world-contacts/labels', OWNER, { world: 'sodesign.no', action: 'explode', label: 'X' })
+  check('labels unknown action → 400', badAct.status === 400, JSON.stringify(badAct))
+  const superDenied = await call('POST', '/world-contacts/labels', as('super@example.com', 'Superadmin'), { world: 'sodesign.no', action: 'delete', label: 'Samtykke' })
+  check('labels refuses outside Superadmin (403)', superDenied.status === 403, JSON.stringify(superDenied))
+  const strangerDenied = await call('POST', '/world-contacts/labels', STRANGER, { world: 'sodesign.no', action: 'delete', label: 'Samtykke' })
+  check('labels refuses stranger (403)', strangerDenied.status === 403, JSON.stringify(strangerDenied))
+
+  // 8. Personal Drizzle contacts via executeTool('update_contact_labels')
+  const drizzleRows = [
+    { _id: 'p1', full_name: 'Per', labels: JSON.stringify(['Kunde', 'Nyhetsbrev']) },
+    { _id: 'p2', full_name: 'Pia', labels: JSON.stringify(['Kunde', 'VIP']) },
+  ]
+  const drizzleEnv = {
+    DRIZZLE_WORKER: {
+      async fetch(u, init) {
+        const parsed = new URL(u)
+        if (parsed.pathname === '/tables') return new Response(JSON.stringify({ tables: [{ id: 'T1', displayName: 'contacts' }] }))
+        const b = JSON.parse(init.body)
+        if (parsed.pathname === '/query') {
+          if (b.where?._id) return new Response(JSON.stringify({ records: drizzleRows.filter((r) => r._id === b.where._id) }))
+          return new Response(JSON.stringify({ records: drizzleRows.slice(b.offset || 0, (b.offset || 0) + (b.limit || 2000)) }))
+        }
+        if (parsed.pathname === '/update') {
+          const row = drizzleRows.find((r) => r._id === b.id)
+          if (row) Object.assign(row, b.record)
+          return new Response(JSON.stringify({ success: true }))
+        }
+        return new Response('not found', { status: 404 })
+      },
+    },
+  }
+  const dAdd = await executeTool('update_contact_labels', { userId: 'u1', action: 'add', contactId: 'p1', label: 'VIP' }, drizzleEnv, {})
+  const dRen = await executeTool('update_contact_labels', { userId: 'u1', action: 'rename', fromLabel: 'Kunde', toLabel: 'VIP' }, drizzleEnv, {})
+  const dDel = await executeTool('update_contact_labels', { userId: 'u1', action: 'delete', label: 'Nyhetsbrev' }, drizzleEnv, {})
+  check('personal Drizzle update_contact_labels add/rename-merge/delete work',
+    dAdd.updated === 1 && dRen.updated === 2 && dDel.updated === 1
+    && JSON.stringify(JSON.parse(drizzleRows[0].labels)) === JSON.stringify(['VIP'])
+    && JSON.stringify(JSON.parse(drizzleRows[1].labels)) === JSON.stringify(['VIP']),
+    JSON.stringify({ dAdd, dRen, dDel, drizzleRows }))
 }
 
 console.log(failures ? `\n${failures} failure(s)` : '\nall passed')

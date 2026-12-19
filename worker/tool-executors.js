@@ -6,7 +6,7 @@
  */
 
 import { commerceContext, commerceQuery } from './world-customer.js'
-import { CONTACTS_FEATURES, NOT_IN_A_WORLD_YET, ensureWorldAppFeatures, worldContactsProfile, effectiveFeatures } from './world-contacts.js'
+import { CONTACTS_FEATURES, NOT_IN_A_WORLD_YET, ensureWorldAppFeatures, worldContactsProfile, effectiveFeatures, cleanLabel, normalizeLabelList, computeNextLabels } from './world-contacts.js'
 import { executeCourseTool, COURSE_TOOL_OPS } from './world-course.js'
 import { executeWorldBrandTool } from './world-brand.js'
 import { executeSaveWorldReport } from './world-reports.js'
@@ -4786,7 +4786,7 @@ async function executeGetAlbumImages(input, env) {
     const m = meta.get(key)
     return {
       key,
-      url: `https://vegvisr.imgix.net/${key}`,
+      url: m?.url || `https://vegvisr.imgix.net/${key}`,
       ...(m?.displayName || m?.name ? { name: m.displayName || m.name } : {}),
       ...(Array.isArray(m?.tags) && m.tags.length ? { tags: m.tags } : {}),
     }
@@ -5168,12 +5168,35 @@ async function executePhotosList(input, env) {
 
 async function executePhotosUploadFromUrl(input, env) {
   const authToken = getAuthTokenFromToolInput(input)
-  const url = typeof input?.url === 'string' ? input.url.trim() : ''
-  if (!url) throw new Error('url is required')
-  if (!/^https?:\/\//i.test(url)) throw new Error('url must be HTTP(S)')
+  const rawUrl = typeof input?.url === 'string' ? input.url.trim() : ''
+  if (!rawUrl) throw new Error('url is required')
+  if (!/^https?:\/\//i.test(rawUrl)) throw new Error('url must be HTTP(S)')
+  const url = rawUrl.replace(/ /g, '%20')
 
-  const imgRes = await fetch(url)
-  if (!imgRes.ok) throw new Error(`Failed to fetch source image (${imgRes.status})`)
+  const RETRYABLE = new Set([408, 429, 500, 502, 503, 504])
+  let imgRes = null
+  let lastErr = null
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      imgRes = await fetch(url)
+      if (imgRes.ok || !RETRYABLE.has(imgRes.status)) break
+    } catch (e) {
+      lastErr = e
+      imgRes = null
+    }
+    if (attempt < 2) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)))
+  }
+  if (!imgRes) throw new Error(`Failed to fetch source image (${lastErr?.message || 'network error'})`)
+  if (!imgRes.ok) {
+    let detail = ''
+    try {
+      const body = await imgRes.text()
+      const code = body.match(/<Code>([^<]+)<\/Code>/i)?.[1]
+      const msg = body.match(/<Message>([^<]+)<\/Message>/i)?.[1]
+      detail = code ? `${code}${msg ? ` — ${msg}` : ''}` : body.replace(/\s+/g, ' ').trim().slice(0, 180)
+    } catch { /* ignore */ }
+    throw new Error(`Failed to fetch source image (${imgRes.status}${detail ? `: ${detail}` : ''})`)
+  }
   const blob = await imgRes.blob()
   const contentType = imgRes.headers.get('content-type') || blob.type || 'application/octet-stream'
 
@@ -13515,6 +13538,135 @@ async function executeCreateContact(input, env) {
   return { success: true, contactId: data._id || data.id, name, message: `Contact "${name}" created` }
 }
 
+async function fetchAllDrizzleContacts(env, contactsTableId) {
+  const rows = []
+  const pageSize = 2000
+  for (let page = 0; page < 25; page++) {
+    const res = await drizzleFetch(env, '/query', { tableId: contactsTableId, limit: pageSize, offset: page * pageSize })
+    const batch = res.records || res.rows || []
+    rows.push(...batch)
+    if (batch.length < pageSize) break
+  }
+  return rows
+}
+
+async function executeUpdateContactLabels(input, env) {
+  const { userId, contactId, contactIds, label, labels, fromLabel, toLabel } = input
+  const action = String(input.action || '').trim().toLowerCase()
+  const errWithStatus = (msg, status) => { const e = new Error(msg); e.status = status; return e }
+  if (!['add', 'remove', 'set', 'rename', 'delete'].includes(action)) {
+    throw errWithStatus('action must be one of: add, remove, set, rename, delete', 400)
+  }
+
+  let ids = []
+  let labelList = []
+  let cleanFrom = ''
+  let cleanTo = ''
+  let cleanTarget = ''
+
+  if (action === 'add' || action === 'remove' || action === 'set') {
+    ids = [...new Set([
+      ...(contactId ? [String(contactId).trim()] : []),
+      ...(Array.isArray(contactIds) ? contactIds.map((x) => String(x || '').trim()) : []),
+    ].filter(Boolean))]
+    if (!ids.length) throw errWithStatus(`contactId or contactIds is required for action "${action}"`, 400)
+    if (action === 'set') {
+      const hasExplicit = Array.isArray(labels) || typeof labels === 'string' || typeof label === 'string'
+      if (!hasExplicit) throw errWithStatus('labels (array or comma-separated string, may be empty []) is required for action "set"', 400)
+    }
+    labelList = normalizeLabelList(label, labels)
+    if ((action === 'add' || action === 'remove') && !labelList.length) {
+      throw errWithStatus(`label or labels is required for action "${action}"`, 400)
+    }
+  } else if (action === 'rename') {
+    cleanFrom = cleanLabel(fromLabel ?? label)
+    cleanTo = cleanLabel(toLabel)
+    if (!cleanFrom || !cleanTo) throw errWithStatus('fromLabel and toLabel are required for action "rename"', 400)
+  } else {
+    cleanTarget = cleanLabel(label ?? fromLabel)
+    if (!cleanTarget) throw errWithStatus('label is required for action "delete"', 400)
+  }
+
+  const { contactsTableId } = await resolveContactTableIds(userId, env)
+  const parseList = (v) => { try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a : [] } catch { return [] } }
+  const runBatchUpdates = async (updates) => {
+    const concurrency = 10
+    for (let i = 0; i < updates.length; i += concurrency) {
+      const slice = updates.slice(i, i + concurrency)
+      await Promise.all(slice.map((u) => drizzleFetch(env, '/update', {
+        tableId: contactsTableId,
+        id: u.id,
+        record: { labels: JSON.stringify(u.labels) },
+      })))
+    }
+  }
+
+  if (action === 'add' || action === 'remove' || action === 'set') {
+    if (ids.length === 1) {
+      const page = await drizzleFetch(env, '/query', { tableId: contactsTableId, where: { _id: ids[0] }, limit: 1 })
+      const row = (page.records || page.rows || []).find((r) => String(r._id) === ids[0])
+      if (!row) throw errWithStatus(`No contact with id ${ids[0]} in your ContactHub.`, 404)
+      const next = computeNextLabels(row.labels, { action, labels: labelList })
+      if (next.changed) {
+        await drizzleFetch(env, '/update', {
+          tableId: contactsTableId,
+          id: row._id,
+          record: { labels: JSON.stringify(next.labels) },
+        })
+      }
+      return {
+        success: true,
+        action,
+        labels: labelList,
+        matched: 1,
+        updated: next.changed ? 1 : 0,
+        contact: {
+          id: String(row._id),
+          name: row.full_name || [row.first_name, row.last_name].filter(Boolean).join(' ') || null,
+          labels: next.labels,
+        },
+      }
+    }
+    const idSet = new Set(ids)
+    const all = await fetchAllDrizzleContacts(env, contactsTableId)
+    const rows = all.filter((r) => idSet.has(String(r._id)))
+    const updates = []
+    for (const r of rows) {
+      const next = computeNextLabels(r.labels, { action, labels: labelList })
+      if (next.changed) updates.push({ id: r._id, labels: next.labels })
+    }
+    await runBatchUpdates(updates)
+    return { success: true, action, labels: labelList, matched: rows.length, updated: updates.length }
+  }
+
+  if (action === 'rename') {
+    if (cleanFrom === cleanTo) {
+      return { success: true, action: 'rename', fromLabel: cleanFrom, toLabel: cleanTo, matched: 0, updated: 0 }
+    }
+    const fromLow = cleanFrom.toLowerCase()
+    const all = await fetchAllDrizzleContacts(env, contactsTableId)
+    const matching = all.filter((r) => parseList(r.labels).some((l) => String(l || '').trim().toLowerCase() === fromLow))
+    const updates = []
+    for (const r of matching) {
+      const next = computeNextLabels(r.labels, { action: 'rename', fromLabel: cleanFrom, toLabel: cleanTo })
+      if (next.changed) updates.push({ id: r._id, labels: next.labels })
+    }
+    await runBatchUpdates(updates)
+    return { success: true, action: 'rename', fromLabel: cleanFrom, toLabel: cleanTo, matched: matching.length, updated: updates.length }
+  }
+
+  const targetLow = cleanTarget.toLowerCase()
+  const all = await fetchAllDrizzleContacts(env, contactsTableId)
+  const matching = all.filter((r) => parseList(r.labels).some((l) => String(l || '').trim().toLowerCase() === targetLow))
+  const updates = []
+  for (const r of matching) {
+    const next = computeNextLabels(r.labels, { action: 'delete', label: cleanTarget })
+    if (next.changed) updates.push({ id: r._id, labels: next.labels })
+  }
+  await runBatchUpdates(updates)
+  return { success: true, action: 'delete', label: cleanTarget, matched: matching.length, updated: updates.length }
+}
+
 // ── ContactHub meeting reports → Enkel endring CMS ───────────────
 //
 // The same flow as the Contacts app's "Save report fields" / "Send rapport" (Contacts repo,
@@ -20596,6 +20748,8 @@ async function dispatchTool(toolName, toolInput, env, operationMap, onProgress) 
       return await executeSaveMeetingRecording(toolInput, env)
     case 'create_contact':
       return await executeCreateContact(toolInput, env)
+    case 'update_contact_labels':
+      return await executeUpdateContactLabels(toolInput, env)
     case 'set_meeting_report':
       return await executeSetMeetingReport(toolInput, env)
     case 'preview_meeting_report':

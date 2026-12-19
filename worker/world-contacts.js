@@ -12,6 +12,7 @@
 //   POST /world-contacts/import {world, contacts, source}   ≤ 250 per call; merged on e-mail
 //   POST /world-contacts/update {world, id, record}
 //   POST /world-contacts/delete {world, id}
+//   POST /world-contacts/labels {world, action: add|remove|set|rename|delete, ...}
 //
 // Who may: the World's founder or account holder, or a system owner (mayHoldContacts). NOT a
 // Superadmin as such (decided 2026-11-05, «A»): the contact list is the founder's customer data, and
@@ -135,6 +136,262 @@ const parseObj = (v) => {
   try { const o = JSON.parse(v || '{}'); return o && typeof o === 'object' ? o : {} } catch { return {} }
 }
 const str = (v) => (v === null || v === undefined ? '' : String(v)).trim()
+export const cleanLabel = (v) => str(v).replace(/^#+/, '').trim()
+const LABEL_ACTIONS = new Set(['add', 'remove', 'set', 'rename', 'delete'])
+
+export function normalizeLabelList(label, labels) {
+  const raw = []
+  if (Array.isArray(labels)) raw.push(...labels)
+  else if (typeof labels === 'string' && labels.trim()) raw.push(...labels.split(','))
+  if (typeof label === 'string' && label.trim()) raw.push(label)
+  const seen = new Set()
+  const out = []
+  for (const item of raw) {
+    const cleaned = cleanLabel(item)
+    if (!cleaned) continue
+    const low = cleaned.toLowerCase()
+    if (seen.has(low)) continue
+    seen.add(low)
+    out.push(cleaned)
+  }
+  return out
+}
+
+export function computeNextLabels(currentLabels, spec) {
+  const current = parseArr(currentLabels).map(str).filter(Boolean)
+  const { action } = spec
+  let next = current
+  if (action === 'add') {
+    const seen = new Set(current.map((l) => l.toLowerCase()))
+    next = [...current]
+    for (const l of spec.labels) {
+      const low = l.toLowerCase()
+      if (seen.has(low)) continue
+      seen.add(low)
+      next.push(l)
+    }
+  } else if (action === 'remove') {
+    const drop = new Set(spec.labels.map((l) => l.toLowerCase()))
+    next = current.filter((l) => !drop.has(l.toLowerCase()))
+  } else if (action === 'set') {
+    next = [...spec.labels]
+  } else if (action === 'rename') {
+    const fromLow = spec.fromLabel.toLowerCase()
+    const toLow = spec.toLabel.toLowerCase()
+    if (current.some((l) => l.toLowerCase() === fromLow)) {
+      const seen = new Set()
+      next = []
+      for (const l of current) {
+        const low = l.toLowerCase()
+        const mapped = low === fromLow || low === toLow ? spec.toLabel : l
+        const key = mapped.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+        next.push(mapped)
+      }
+    }
+  } else if (action === 'delete') {
+    const dropLow = spec.label.toLowerCase()
+    next = current.filter((l) => l.toLowerCase() !== dropLow)
+  }
+  const changed = next.length !== current.length || next.some((l, i) => l !== current[i])
+  return { labels: next, changed }
+}
+
+async function updateContactLabelsBatch(ctx, updates, updatedAt) {
+  if (!updates.length) return
+  const now = updatedAt || nowIso()
+  const MAX_ROWS_PER_STMT = 400
+  const overhead = 160 + lit(now).length
+  let caseParts = []
+  let idParts = []
+  let size = overhead
+
+  const flush = async () => {
+    if (!caseParts.length) return
+    const sql = `UPDATE contacts SET labels = CASE id ${caseParts.join(' ')} END, updated_at = ${lit(now)} WHERE id IN (${idParts.join(', ')})`
+    await commerceQuery(ctx, sql)
+    caseParts = []
+    idParts = []
+    size = overhead
+  }
+
+  for (const u of updates) {
+    const idLit = lit(u.id)
+    const valLit = lit(JSON.stringify(u.labels))
+    const whenPart = `WHEN ${idLit} THEN ${valLit}`
+    const addSize = whenPart.length + idLit.length + 3
+    if (addSize + overhead > MAX_SQL) throw statusError(`one contact label update is larger than ${MAX_SQL} bytes`, 400)
+    if (caseParts.length >= MAX_ROWS_PER_STMT || size + addSize > MAX_SQL) await flush()
+    caseParts.push(whenPart)
+    idParts.push(idLit)
+    size += addSize
+  }
+  await flush()
+}
+
+async function selectContactsByIds(ctx, ids, full = false) {
+  const cols = full ? '*' : 'id, labels'
+  const rows = []
+  const chunkLimit = 1000
+  const overhead = 80
+  let part = []
+  let size = overhead
+  const flush = async () => {
+    if (!part.length) return
+    const got = await commerceQuery(ctx, `SELECT ${cols} FROM contacts WHERE id IN (${part.join(', ')})`)
+    rows.push(...got)
+    part = []
+    size = overhead
+  }
+  for (const id of ids) {
+    const idLit = lit(id)
+    if (part.length >= chunkLimit || size + idLit.length + 2 > MAX_SQL) await flush()
+    part.push(idLit)
+    size += idLit.length + 2
+  }
+  await flush()
+  return rows
+}
+
+async function selectContactsByLabel(ctx, targetLabel) {
+  const targetLow = targetLabel.toLowerCase()
+  // SQLite LOWER() only folds ASCII; use json_each fast-path for pure ASCII and paginated JS
+  // Unicode matching when the label contains non-ASCII characters (e.g. æ/ø/å).
+  if (/^[\x00-\x7F]+$/.test(targetLabel)) {
+    return await commerceQuery(
+      ctx,
+      `SELECT id, labels FROM contacts WHERE EXISTS (SELECT 1 FROM json_each(contacts.labels) WHERE LOWER(value) = LOWER(?))`,
+      [targetLabel],
+    )
+  }
+  const matched = []
+  let offset = 0
+  const pageSize = 2000
+  while (true) {
+    const rows = await commerceQuery(
+      ctx,
+      `SELECT id, labels FROM contacts WHERE labels IS NOT NULL AND labels != '' AND labels != '[]' ORDER BY id LIMIT ? OFFSET ?`,
+      [pageSize, offset],
+    )
+    for (const r of rows) {
+      if (parseArr(r.labels).some((l) => str(l).toLowerCase() === targetLow)) matched.push(r)
+    }
+    if (rows.length < pageSize) break
+    offset += pageSize
+  }
+  return matched
+}
+
+async function applyWorldContactLabels(ctx, domain, payload = {}) {
+  const action = str(payload.action).toLowerCase()
+  if (!LABEL_ACTIONS.has(action)) {
+    throw statusError('action must be one of: add, remove, set, rename, delete', 400)
+  }
+
+  if (action === 'add' || action === 'remove' || action === 'set') {
+    const ids = [...new Set([
+      ...(payload.contactId ? [str(payload.contactId)] : []),
+      ...(Array.isArray(payload.contactIds) ? payload.contactIds.map(str) : []),
+    ].filter(Boolean))]
+    if (!ids.length) {
+      throw statusError(`contactId or contactIds is required for action "${action}"`, 400)
+    }
+    if (action === 'set') {
+      const hasExplicitLabels = Array.isArray(payload.labels)
+        || typeof payload.labels === 'string'
+        || typeof payload.label === 'string'
+      if (!hasExplicitLabels) {
+        throw statusError('labels (array or comma-separated string, may be empty []) is required for action "set"', 400)
+      }
+    }
+    const labelList = normalizeLabelList(payload.label, payload.labels)
+    if ((action === 'add' || action === 'remove') && !labelList.length) {
+      throw statusError(`label or labels is required for action "${action}"`, 400)
+    }
+
+    const single = ids.length === 1
+    const rows = await selectContactsByIds(ctx, ids, single)
+    if (single && !rows.length) throw statusError('no such contact', 404)
+
+    const now = nowIso()
+    const updates = []
+    let singleRow = single ? rows[0] : null
+    for (const r of rows) {
+      const next = computeNextLabels(r.labels, { action, labels: labelList })
+      if (next.changed) {
+        updates.push({ id: r.id, labels: next.labels })
+        if (single) {
+          singleRow = { ...r, labels: JSON.stringify(next.labels), updated_at: now }
+        }
+      }
+    }
+    await updateContactLabelsBatch(ctx, updates, now)
+    const result = {
+      success: true,
+      world: domain,
+      action,
+      labels: labelList,
+      matched: rows.length,
+      updated: updates.length,
+    }
+    if (single && singleRow) {
+      result.record = rowOut(singleRow)
+      result.contact = leanWorldContact(singleRow)
+    }
+    return result
+  }
+
+  if (action === 'rename') {
+    const fromLabel = cleanLabel(payload.fromLabel ?? payload.label)
+    const toLabel = cleanLabel(payload.toLabel)
+    if (!fromLabel || !toLabel) {
+      throw statusError('fromLabel and toLabel are required for action "rename"', 400)
+    }
+    if (fromLabel === toLabel) {
+      return { success: true, world: domain, action: 'rename', fromLabel, toLabel, matched: 0, updated: 0 }
+    }
+    const rows = await selectContactsByLabel(ctx, fromLabel)
+    const now = nowIso()
+    const updates = []
+    for (const r of rows) {
+      const next = computeNextLabels(r.labels, { action: 'rename', fromLabel, toLabel })
+      if (next.changed) updates.push({ id: r.id, labels: next.labels })
+    }
+    await updateContactLabelsBatch(ctx, updates, now)
+    return {
+      success: true,
+      world: domain,
+      action: 'rename',
+      fromLabel,
+      toLabel,
+      matched: rows.length,
+      updated: updates.length,
+    }
+  }
+
+  // action === 'delete'
+  const targetLabel = cleanLabel(payload.label ?? payload.fromLabel)
+  if (!targetLabel) {
+    throw statusError('label is required for action "delete"', 400)
+  }
+  const rows = await selectContactsByLabel(ctx, targetLabel)
+  const now = nowIso()
+  const updates = []
+  for (const r of rows) {
+    const next = computeNextLabels(r.labels, { action: 'delete', label: targetLabel })
+    if (next.changed) updates.push({ id: r.id, labels: next.labels })
+  }
+  await updateContactLabelsBatch(ctx, updates, now)
+  return {
+    success: true,
+    world: domain,
+    action: 'delete',
+    label: targetLabel,
+    matched: rows.length,
+    updated: updates.length,
+  }
+}
 const primaryEmail = (emails) => {
   const first = parseArr(emails).map((e) => str(e && e.value).toLowerCase()).find((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))
   return first || null
@@ -340,9 +597,14 @@ export async function handleWorldContacts(request, env, url, cors, resolveCaller
       return json({ success: true, id }, 200, cors)
     }
 
+    if (url.pathname === '/world-contacts/labels' && request.method === 'POST') {
+      const result = await applyWorldContactLabels(ctx, gate.domain, body)
+      return json(result, 200, cors)
+    }
+
     return json({ success: false, error: 'not found' }, 404, cors)
   } catch (e) {
-    return json({ success: false, error: e.message }, 502, cors)
+    return json({ success: false, error: e.message }, e.status || 502, cors)
   }
 }
 
@@ -551,4 +813,10 @@ export async function createWorldContact(env, who, { world = null, name, email, 
   }
   await upsertRows(store.ctx, [row])
   return { success: true, world: store.domain, contactId: id, name: cleanName, email: cleanEmail, phone: cleanPhone }
+}
+
+export async function mutateWorldContactLabels(env, who, { world = null, action, contactId, contactIds, label, labels, fromLabel, toLabel } = {}) {
+  const store = await resolveWorldContactsStore(env, who, world)
+  if (!store) return null
+  return await applyWorldContactLabels(store.ctx, store.domain, { action, contactId, contactIds, label, labels, fromLabel, toLabel })
 }
