@@ -82,6 +82,16 @@ check('hidden: comma/space-separated graph IDs, de-duplicated, empty/none/ingen 
   resolveComponentOption('graph-portfolio', 'hidden', 'ingen').value === '' &&
   !resolveComponentOption('graph-portfolio', 'hidden', 'graph_1"><script>').ok &&
   !resolveComponentOption('graph-portfolio', 'hidden', 'a/b').ok)
+check('default-hidden: on/off enum with ja/nei aliases',
+  resolveComponentOption('graph-portfolio', 'default-hidden', 'on').value === 'on' &&
+  resolveComponentOption('graph-portfolio', 'data-default-hidden', 'off').attr === 'data-default-hidden' &&
+  resolveComponentOption('graph-portfolio', 'default-hidden', 'ja').value === 'on' &&
+  !resolveComponentOption('graph-portfolio', 'default-hidden', 'maybe').ok)
+check('shown: comma/space-separated graph IDs, de-duplicated, empty/none/ingen clears, markup refused',
+  resolveComponentOption('graph-portfolio', 'shown', 'graph_1, graph_2, graph_1').value === 'graph_1,graph_2' &&
+  resolveComponentOption('graph-portfolio', 'shown', '').value === '' &&
+  resolveComponentOption('graph-portfolio', 'shown', 'none').value === '' &&
+  !resolveComponentOption('graph-portfolio', 'shown', 'graph_1"><script>').ok)
 
 // ── 2. The transform ───────────────────────────────────────────────────────────────────────
 const PAGE = `<!DOCTYPE html>

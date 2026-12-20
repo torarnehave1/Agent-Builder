@@ -31,6 +31,8 @@ export const COMPONENT_OPTIONS = {
       lang: { attr: 'data-lang', ...oneOf(['no', 'en']), default: 'no', about: "The language of the component's own words." },
       title: { attr: 'data-title', kind: 'text', max: 120, default: '', about: 'A heading above the grid; empty removes it.' },
       hidden: { attr: 'data-hidden', kind: 'id-list', max: 200, default: '', about: 'Comma-separated graph IDs hidden from visitors on this page; empty shows all. Superadmin still sees them dimmed with an eye toggle.' },
+      'default-hidden': { attr: 'data-default-hidden', ...oneOf(['on', 'off']), default: 'off', about: 'When "on", graphs are hidden from visitors by default until approved with the eye toggle (stored in data-shown). Default "off" shows all graphs unless listed in data-hidden.' },
+      shown: { attr: 'data-shown', kind: 'id-list', max: 200, default: '', about: 'Comma-separated graph IDs explicitly shown to visitors when data-default-hidden="on". Superadmin sees all graphs and clicks the eye toggle to add or remove IDs.' },
     },
   },
 }

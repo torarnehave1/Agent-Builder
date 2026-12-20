@@ -22,6 +22,8 @@
 //        data-include="published" (optional — "published" (default) | "public", see below)
 //        data-title=""           (optional — heading above the grid)
 //        data-hidden=""          (optional — comma-separated graph IDs hidden from visitors; Superadmin sees them dimmed with an eye toggle)
+//        data-default-hidden="off" (optional — "on" | "off" (default); when "on", graphs are hidden until approved in data-shown)
+//        data-shown=""           (optional — comma-separated graph IDs shown to visitors when data-default-hidden="on")
 //        data-lang="no"          (optional — "no" | "en", default no)
 //        data-open="modal"       (optional — "modal" (default) | "page" | "self")
 //        data-target="_blank"    (optional — link target for data-open="page", default _blank)
@@ -296,6 +298,15 @@
     if (!hide.length) return (rows || []).slice()
     return (rows || []).filter(function (row) {
       return row && hide.indexOf(row.id) === -1
+    })
+  }
+
+  // Keep only rows whose id is in shownIds (for normal visitors when data-default-hidden="on").
+  function filterAllowedRows (rows, shownIds) {
+    var allow = shownIds || []
+    if (!allow.length) return []
+    return (rows || []).filter(function (row) {
+      return row && allow.indexOf(row.id) !== -1
     })
   }
 
@@ -2486,7 +2497,12 @@
     var open = (root.getAttribute('data-open') || 'modal').trim().toLowerCase()
     if (open !== 'page' && open !== 'self') open = 'modal'
     var shareUrl = (root.getAttribute('data-share-url') || '').trim()
+    var defaultHidden = (root.getAttribute('data-default-hidden') || 'off').trim().toLowerCase() === 'on'
     var hiddenIds = parseHiddenIds(root.getAttribute('data-hidden') || '')
+    var shownIds = parseHiddenIds(root.getAttribute('data-shown') || '')
+    function isCardHidden (id) {
+      return defaultHidden ? shownIds.indexOf(id) === -1 : hiddenIds.indexOf(id) !== -1
+    }
     var admin = superadminAuth()
     var adminErrEl = null
     var toggleBusy = false
@@ -2525,14 +2541,15 @@
       toggleBusy = true
       ui.btn.disabled = true
       clearAdminError()
-      var nextIds = toggleHiddenId(hiddenIds, cardId)
+      var optName = defaultHidden ? 'shown' : 'hidden'
+      var nextIds = toggleHiddenId(defaultHidden ? shownIds : hiddenIds, cardId)
       var nextValue = nextIds.join(',')
       var allGrids = document.querySelectorAll('[data-vegvisr-portfolio]')
       var idx = Array.prototype.indexOf.call(allGrids, root) + 1
       var payload = {
         host: window.location.hostname,
         component: 'graph-portfolio',
-        option: 'hidden',
+        option: optName,
         value: nextValue,
       }
       if (allGrids.length > 1 && idx > 0) payload.instance = idx
@@ -2551,10 +2568,15 @@
           return data
         })
       }).then(function () {
-        hiddenIds = nextIds
-        root.setAttribute('data-hidden', nextValue)
-        applyEyeUi(ui, hiddenIds.indexOf(cardId) !== -1)
-        log('hidden updated on ' + payload.host + ': ' + (nextValue || '(none)'))
+        if (defaultHidden) {
+          shownIds = nextIds
+          root.setAttribute('data-shown', nextValue)
+        } else {
+          hiddenIds = nextIds
+          root.setAttribute('data-hidden', nextValue)
+        }
+        applyEyeUi(ui, isCardHidden(cardId))
+        log(optName + ' updated on ' + payload.host + ': ' + (nextValue || '(none)'))
       }).catch(function (err) {
         console.error('[graph-portfolio] toggle hidden failed:', err)
         showAdminError(err && err.message ? err.message : String(err))
@@ -2566,7 +2588,7 @@
     var opts = {
       lang: lang, t: t, viewer: viewer, target: target, limit: limit, descMax: DESC_MAX,
       open: open, shareUrl: shareUrl, headers: headers, world: world, badges: badges, categories: categories,
-      isHidden: admin ? function (id) { return hiddenIds.indexOf(id) !== -1 } : null,
+      isHidden: admin ? isCardHidden : null,
       onToggleHidden: onToggleHidden,
     }
 
@@ -2650,7 +2672,10 @@
         return areas.every(function (area) { return tags.indexOf(area.toUpperCase()) !== -1 })
       })
       var rows = sortRows(visibleRows(fetched, include), sort)
-      if (!admin && hiddenIds.length) rows = excludeHiddenRows(rows, hiddenIds)
+      if (!admin) {
+        if (defaultHidden) rows = filterAllowedRows(rows, shownIds)
+        else if (hiddenIds.length) rows = excludeHiddenRows(rows, hiddenIds)
+      }
       // Concatenated, not a %s format string: the message is read back through
       // consoles that print the arguments after the template instead of into it.
       log('showing ' + rows.length + ' of ' + fetched.length + ' fetched row(s) (include=' +

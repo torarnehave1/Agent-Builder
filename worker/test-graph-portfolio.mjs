@@ -35,7 +35,7 @@ const need = [
   'isPasswordProtected', 'passwordMatches', 'realtimeVideoUrl', 'cssForHtmlNode',
   'withAccept', 'tokenHeaders', 'inAreas', 'nextFrameHeight', 'cloudflareVideo',
   'frontPlan', 'splitStories', 'readFront', 'placeFront', 'searchRows', 'badgePlan', 'graphCategories',
-  'parseHiddenIds', 'toggleHiddenId', 'excludeHiddenRows',
+  'parseHiddenIds', 'toggleHiddenId', 'excludeHiddenRows', 'filterAllowedRows',
 ]
 for (const n of need) {
   if (!parts[n]) { console.error(`FAIL: function ${n} not found in components/graph-portfolio.js`); process.exit(1) }
@@ -586,6 +586,10 @@ check('areas narrow World rows like a chip does',
     api.excludeHiddenRows(rows, ['graph_b']).map((r) => r.id).join(',') === 'graph_a,graph_c')
   check('excludeHiddenRows with empty list keeps all rows',
     api.excludeHiddenRows(rows, []).length === 3)
+  check('filterAllowedRows keeps only shown ids for visitors when default-hidden=on',
+    api.filterAllowedRows(rows, ['graph_b']).map((r) => r.id).join(',') === 'graph_b')
+  check('filterAllowedRows with empty list hides all rows from visitors',
+    api.filterAllowedRows(rows, []).length === 0)
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll checks passed.')
