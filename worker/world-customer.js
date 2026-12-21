@@ -12,7 +12,7 @@
 //
 // Auth: Authorization: Bearer <the user's emailVerificationToken> (what vegvisr-auth stores).
 
-import { resolveGrantRefs } from './world-products.js'
+import { resolveGrantRefs, expandProgramGrants, isSku } from './world-products.js'
 
 const CF_API = 'https://api.cloudflare.com/client/v4'
 
@@ -103,6 +103,49 @@ function courseContent(graphId, g, doneSet) {
 
 const json = (body, status, cors) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } })
 
+async function ensureProgressTable(ctx) {
+  await commerceQuery(
+    ctx,
+    `CREATE TABLE IF NOT EXISTS progress (
+       email TEXT NOT NULL,
+       course_ref TEXT NOT NULL,
+       lesson_ref TEXT NOT NULL,
+       done_at TEXT NOT NULL,
+       PRIMARY KEY (email, course_ref, lesson_ref)
+     )`
+  )
+}
+
+async function safeProgressSummary(ctx, email) {
+  try {
+    const rows = await commerceQuery(ctx, 'SELECT course_ref, COUNT(*) AS n FROM progress WHERE LOWER(email) = ? GROUP BY course_ref', [email])
+    return Object.fromEntries(rows.map((r) => [r.course_ref, Number(r.n)]))
+  } catch (e) {
+    if (/no such table:\s*progress/i.test(String(e?.message || ''))) return {}
+    throw e
+  }
+}
+
+async function safeCourseProgress(ctx, email, graphId) {
+  try {
+    return await commerceQuery(ctx, 'SELECT lesson_ref FROM progress WHERE LOWER(email) = ? AND course_ref = ?', [email, graphId])
+  } catch (e) {
+    if (/no such table:\s*progress/i.test(String(e?.message || ''))) return []
+    throw e
+  }
+}
+
+function litSql(v) {
+  return `'${String(v || '').replace(/\u0000/g, '').replace(/'/g, "''")}'`
+}
+
+function isPlayableCourseGraph(g) {
+  if (!g) return false
+  const p = (node(g, 'produkt') || {}).metadata?.product || {}
+  const lessonCount = (g.nodes || []).filter((n) => n && n.metadata && n.metadata.lesson && n.visible !== false).length
+  return Boolean((p.kind || '') === 'course' || Number(p.lessons) > 0 || lessonCount > 0)
+}
+
 export async function handleWorldCustomer(request, env, url, cors, resolveCaller) {
   const caller = await resolveCaller(request, env).catch(() => null)
   if (!caller || !caller.authenticated || !caller.email) return json({ error: 'not signed in' }, 401, cors)
@@ -114,21 +157,104 @@ export async function handleWorldCustomer(request, env, url, cors, resolveCaller
 
   try {
     const grants = await activeGrants(ctx, email)
-    // A grant points at a product number (SOD-OPP-0001) or, before the register, at the graph itself.
+    // A grant points at a product number (SOD-OPP-0001 / VEG-PRO-0001) or, before the register, at the graph itself.
     const owned = await resolveGrantRefs(ctx, grants.map((g) => g.product_ref))
 
     if (url.pathname === '/world-customer/me' && request.method === 'GET') {
-      // Standalone PDF patterns/booklets (OPP/HEF/SAM/GRA) are rendered under «Mine oppskrifter», not «Mine kurs».
-      const courseGrants = grants.filter((g) => !/^[A-Z]{2,6}-(OPP|HEF|SAM|GRA)-/i.test(String(g.product_ref || '').trim()))
-      const courseOwned = await resolveGrantRefs(ctx, courseGrants.map((g) => g.product_ref))
-      const progress = await commerceQuery(ctx, 'SELECT course_ref, COUNT(*) AS n FROM progress WHERE LOWER(email) = ? GROUP BY course_ref', [email])
-      const doneBy = Object.fromEntries(progress.map((r) => [r.course_ref, Number(r.n)]))
-      const products = []
-      for (const ref of courseOwned) {
-        const g = await readWorldGraph(env, ctx, ref)
-        if (g) products.push(courseCard(ref, g, doneBy[ref] || 0))
+      // Standalone non-course products (OPP/HEF/SAM/GRA/TES/COACH) are rendered under «Mine produkter», not «Mine kurs».
+      const courseAndProgGrants = grants.filter((g) => !/^[A-Z]{2,6}-(OPP|HEF|SAM|GRA|TES|COACH)-/i.test(String(g.product_ref || '').trim()))
+      const grantedRefs = courseAndProgGrants.map((g) => g.product_ref)
+      const { expandedSkus, programCourses } = await expandProgramGrants(ctx, grantedRefs)
+      const doneBy = await safeProgressSummary(ctx, email)
+
+      // Fetch product rows for all granted + expanded SKUs so we can map SKUs -> graph_id & Program metadata
+      const skuList = [...expandedSkus]
+      const prodBySku = new Map()
+      if (skuList.length) {
+        try {
+          const pRows = await commerceQuery(
+            ctx,
+            `SELECT sku, type, name, family, graph_id, sales_graph_id FROM products WHERE sku IN (${skuList.map(litSql).join(', ')})`
+          )
+          for (const r of pRows) prodBySku.set(String(r.sku).toUpperCase(), r)
+        } catch {}
       }
-      return json({ world: ctx.domain, email, products }, 200, cors)
+
+      // Cache loaded graphs so shared courses across multiple Programs are read once
+      const graphCache = new Map()
+      const loadGraph = async (gid) => {
+        if (!gid) return null
+        if (graphCache.has(gid)) return graphCache.get(gid)
+        const g = await readWorldGraph(env, ctx, gid)
+        graphCache.set(gid, g)
+        return g
+      }
+
+      // Build ordered Programs list for any granted PRO SKU (or any SKU that has program_courses)
+      const programs = []
+      const programContainerGraphIds = new Set()
+      for (const ref of grantedRefs) {
+        const sku = String(ref || '').trim().toUpperCase()
+        if (!isSku(sku)) continue
+        const pRow = prodBySku.get(sku)
+        const childLinks = programCourses.get(sku) || []
+        const isProgram = (pRow && pRow.type === 'PRO') || childLinks.length > 0
+        if (!isProgram) continue
+        if (pRow?.graph_id) programContainerGraphIds.add(pRow.graph_id)
+
+        const courses = []
+        for (const link of childLinks) {
+          const cRow = prodBySku.get(link.sku)
+          const gid = cRow?.graph_id || null
+          const g = await loadGraph(gid)
+          const card = g
+            ? courseCard(gid, g, doneBy[gid] || 0)
+            : {
+                graphId: gid,
+                title: cRow?.name || link.sku,
+                tagline: '',
+                image: null,
+                level: null,
+                lessons: 0,
+                duration_s: 0,
+                done: gid ? (doneBy[gid] || 0) : 0,
+                kind: 'course',
+              }
+          courses.push({
+            sku: link.sku,
+            sort_order: link.sort_order,
+            section: link.section,
+            ...card,
+          })
+        }
+        const totalLessons = courses.reduce((s, c) => s + (Number(c.lessons) || 0), 0)
+        const doneLessons = courses.reduce((s, c) => s + Math.min(Number(c.lessons) || 0, Number(c.done) || 0), 0)
+        programs.push({
+          sku,
+          name: pRow?.name || sku,
+          family: pRow?.family || null,
+          graphId: pRow?.graph_id || null,
+          courseCount: courses.length,
+          totalLessons,
+          doneLessons,
+          courses,
+        })
+      }
+
+      // Build flat playable courses list (expanded from Programs + direct KUR/legacy course grants)
+      const courseOwned = await resolveGrantRefs(ctx, grantedRefs)
+      const products = []
+      const seenCourseGraph = new Set()
+      for (const ref of courseOwned) {
+        if (seenCourseGraph.has(ref)) continue
+        const g = await loadGraph(ref)
+        if (!g) continue
+        // Skip Program container delivery graphs that are not themselves playable step-based courses
+        if (programContainerGraphIds.has(ref) && !isPlayableCourseGraph(g)) continue
+        seenCourseGraph.add(ref)
+        products.push(courseCard(ref, g, doneBy[ref] || 0))
+      }
+      return json({ world: ctx.domain, email, products, programs }, 200, cors)
     }
 
     const graphId = url.searchParams.get('graphId') || body.graphId
@@ -139,13 +265,14 @@ export async function handleWorldCustomer(request, env, url, cors, resolveCaller
     if (url.pathname === '/world-customer/course' && request.method === 'GET') {
       const g = await readWorldGraph(env, ctx, graphId)
       if (!g) return json({ error: 'course not found' }, 404, cors)
-      const done = await commerceQuery(ctx, 'SELECT lesson_ref FROM progress WHERE LOWER(email) = ? AND course_ref = ?', [email, graphId])
+      const done = await safeCourseProgress(ctx, email, graphId)
       return json(courseContent(graphId, g, new Set(done.map((r) => r.lesson_ref))), 200, cors)
     }
 
     if (url.pathname === '/world-customer/progress' && request.method === 'POST') {
       const lesson = String(body.lesson || '').trim()
       if (!lesson) return json({ error: 'lesson is required' }, 400, cors)
+      await ensureProgressTable(ctx)
       if (body.done === false) {
         await commerceQuery(ctx, 'DELETE FROM progress WHERE LOWER(email) = ? AND course_ref = ? AND lesson_ref = ?', [email, graphId, lesson])
       } else {

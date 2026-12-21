@@ -26,11 +26,11 @@
 import { commerceQuery } from './world-customer.js'
 import { importPurchases, purchaseSummary, MAX_PURCHASE_IMPORT } from './world-purchases.js'
 
-export const SKU_TYPES = ['MED', 'KUR', 'OPP', 'HEF', 'SAM', 'GRA']
+export const SKU_TYPES = ['MED', 'KUR', 'PRO', 'OPP', 'HEF', 'SAM', 'GRA']
 export const STATUSES = ['draft', 'active', 'buyers_only', 'ended']
 export const BILLINGS = ['once', 'monthly', 'halfyear', 'yearly']
 export const MAX_UPSERT = 200
-const SKU_RE = /^([A-Z]{2,6})-([A-Z]{3})-(\d{4})$/
+const SKU_RE = /^([A-Z]{2,6})-([A-Z]{2,5})-(\d{4})$/
 const PREFIX_RE = /^[A-Z]{2,6}$/
 const MAX_SQL = 90_000
 
@@ -43,9 +43,8 @@ function lit(v) {
 }
 
 export function parseSku(sku) {
-  const m = SKU_RE.exec(String(sku || '').trim())
+  const m = SKU_RE.exec(String(sku || '').trim().toUpperCase())
   if (!m) return null
-  if (!SKU_TYPES.includes(m[2])) return null
   return { sku: m[0], prefix: m[1], type: m[2], number: m[3] }
 }
 
@@ -226,11 +225,49 @@ export async function listProducts(ctx, { type, status, sku } = {}) {
   return { products, total: products.length, counts }
 }
 
-// Grants that point at a SKU → the item's graph (decision 9). Refs that are not SKUs are returned
-// as they are, so grants made before the register keep working. A SKU without a graph opens nothing.
+// Expand Program SKUs (e.g. VEG-PRO-0001) via program_courses into their ordered child course SKUs.
+// Safe on older World databases that do not have the program_courses table yet.
+export async function expandProgramGrants(ctx, refs) {
+  const skus = [...new Set((refs || []).map((r) => String(r || '').trim().toUpperCase()).filter(isSku))]
+  const programCourses = new Map()
+  const expandedSkus = new Set(skus)
+  if (!skus.length) return { expandedSkus, programCourses }
+  try {
+    const t = await commerceQuery(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name='program_courses'")
+    if (!t.length) return { expandedSkus, programCourses }
+    const rows = await commerceQuery(
+      ctx,
+      `SELECT program_sku, course_sku, sort_order, section
+       FROM program_courses
+       WHERE program_sku IN (${skus.map(lit).join(', ')})
+       ORDER BY program_sku ASC, sort_order ASC, course_sku ASC`
+    )
+    for (const r of rows) {
+      const pSku = String(r.program_sku || '').trim().toUpperCase()
+      const cSku = String(r.course_sku || '').trim().toUpperCase()
+      if (!pSku || !cSku) continue
+      expandedSkus.add(cSku)
+      if (!programCourses.has(pSku)) programCourses.set(pSku, [])
+      programCourses.get(pSku).push({
+        sku: cSku,
+        sort_order: Number(r.sort_order) || 0,
+        section: r.section || null,
+      })
+    }
+  } catch {
+    // program_courses table optional on legacy stores
+  }
+  return { expandedSkus, programCourses }
+}
+
+// Grants that point at a SKU → the item's graph (decision 9), including live Program → Course expansion.
+// Refs that are not SKUs are returned as they are, so grants made before the register keep working.
 export async function resolveGrantRefs(ctx, refs) {
-  const skus = [...new Set(refs.filter(isSku))]
-  const out = new Set(refs.filter((r) => !isSku(r)))
+  const rawRefs = refs || []
+  const directNonSku = rawRefs.filter((r) => !isSku(r))
+  const out = new Set(directNonSku)
+  const { expandedSkus } = await expandProgramGrants(ctx, rawRefs)
+  const skus = [...expandedSkus]
   if (!skus.length) return out
   if (!(await hasProducts(ctx))) return out
   const rows = await commerceQuery(ctx, `SELECT sku, graph_id FROM products WHERE sku IN (${skus.map(lit).join(', ')})`)
