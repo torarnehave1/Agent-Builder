@@ -118,10 +118,13 @@ export async function handleWorldCustomer(request, env, url, cors, resolveCaller
     const owned = await resolveGrantRefs(ctx, grants.map((g) => g.product_ref))
 
     if (url.pathname === '/world-customer/me' && request.method === 'GET') {
+      // Standalone PDF patterns/booklets (OPP/HEF/SAM/GRA) are rendered under «Mine oppskrifter», not «Mine kurs».
+      const courseGrants = grants.filter((g) => !/^[A-Z]{2,6}-(OPP|HEF|SAM|GRA)-/i.test(String(g.product_ref || '').trim()))
+      const courseOwned = await resolveGrantRefs(ctx, courseGrants.map((g) => g.product_ref))
       const progress = await commerceQuery(ctx, 'SELECT course_ref, COUNT(*) AS n FROM progress WHERE LOWER(email) = ? GROUP BY course_ref', [email])
       const doneBy = Object.fromEntries(progress.map((r) => [r.course_ref, Number(r.n)]))
       const products = []
-      for (const ref of owned) {
+      for (const ref of courseOwned) {
         const g = await readWorldGraph(env, ctx, ref)
         if (g) products.push(courseCard(ref, g, doneBy[ref] || 0))
       }

@@ -1133,12 +1133,12 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'photos_upload_from_url',
-    description: 'Upload an image to the photos R2 bucket by fetching it from a public URL. Optionally attaches it to an album in the same call. Returns the new R2 image key (and the album name if any). Useful for "save this URL into my album" flows.',
+    description: 'Upload an image (PNG, JPG, WebP, SVG) or PDF file to the photos R2 bucket / World CDN by fetching it from a public or temporary HTTPS URL (e.g. Canva export). Optionally attaches it to an album in the same call (creating the album automatically if new) and returns its permanent key and CDN URL. Useful for "save this image or PDF URL into my album" flows.',
     input_schema: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'Publicly fetchable URL of the image to upload.' },
-        album: { type: 'string', description: 'Optional: album name to attach the resulting key to (deduped).' },
+        url: { type: 'string', description: 'Publicly fetchable HTTPS URL of the image or PDF file to upload.' },
+        album: { type: 'string', description: 'Optional: album name to attach the resulting key to (created automatically if new, deduped).' },
         filename: { type: 'string', description: 'Optional base filename. If omitted, a timestamp-based key is generated.' },
         displayName: { type: 'string', description: 'Optional human-friendly name stored under image-meta.' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags stored under image-meta.' }
