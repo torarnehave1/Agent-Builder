@@ -187,6 +187,64 @@ if (hasFfmpeg) {
     try { await transcribeMp4FromUrl({}, 'https://x/y.m4a', 90e6, { fetchFn }) } catch (e) { msg = e.message }
     check('range m4a: a server without Range support is refused clearly', /did not answer a Range request/.test(msg), msg)
   }
+
+  // Interleaved video+audio MP4 (like a Vegvisr Realtime recording): video frames sit between
+  // audio chunks, so a single piece has dozens/hundreds of non-contiguous audio byte runs.
+  // transcribeMp4FromUrl must extract the audio with ONE streaming Range request per piece
+  // (discarding video bytes on the fly) rather than one request per audio chunk.
+  {
+    const src = path.join(tmp, 'realtime-interleaved.mp4')
+    execFileSync('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=10:duration=120',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=120:sample_rate=44100',
+      '-c:v', 'mpeg4', '-b:v', '400k',
+      '-c:a', 'aac', '-b:a', '96k',
+      '-movflags', '+faststart',
+      '-shortest',
+      src,
+    ])
+    const file = new Uint8Array(fs.readFileSync(src))
+    const expected = splitMp4(file, CHUNK_BYTES, 900).map((p) => join2(p.parts))
+    const sent = []
+    const env = { OPENAI_WORKER: { fetch: async (_url, init) => {
+      const blob = init.body.get('file')
+      sent.push({ name: blob.name, bytes: Buffer.from(await blob.arrayBuffer()) })
+      return { ok: true, status: 200, json: async () => ({ text: `video-del ${sent.length}` }) }
+    } } }
+    let rangeCalls = 0
+    const fetchFn = async (_url, init) => {
+      const m = /^bytes=(\d+)-(\d+)$/.exec(init?.headers?.Range || '')
+      if (!m) return { status: 200, body: { cancel: async () => {} }, arrayBuffer: async () => { throw new Error('whole file requested') } }
+      rangeCalls++
+      const a = Number(m[1]); const b = Math.min(Number(m[2]), file.length - 1)
+      const slice = file.slice(a, b + 1)
+      // Deliver as a real ReadableStream in small 16 KB chunks to exercise fetchRangesStreamed.
+      const body = new ReadableStream({
+        start(controller) {
+          for (let off = 0; off < slice.length; off += 16384) {
+            controller.enqueue(slice.subarray(off, Math.min(off + 16384, slice.length)))
+          }
+          controller.close()
+        },
+      })
+      return { status: 206, body, arrayBuffer: async () => slice.buffer }
+    }
+    const tx = await transcribeMp4FromUrl(env, 'https://realtimevideos.example/meeting.mp4', file.length, { fetchFn })
+    check('range video mp4: audio extracted byte-identically to splitMp4', sent.length === expected.length && sent.every((s, i) => s.bytes.equals(expected[i])), `sent=${sent.length}, expected=${expected.length}`)
+    check('range video mp4: uses streaming 1-per-piece Range fetches, not per-sample fetches', rangeCalls <= 12, `rangeCalls=${rangeCalls}`)
+    check('range video mp4: output decodes cleanly with ffmpeg', (() => {
+      const out = path.join(tmp, 'extracted-from-video.m4a')
+      fs.writeFileSync(out, sent[0].bytes)
+      const err = spawnSync('ffmpeg', ['-hide_banner', '-v', 'error', '-i', out, '-vn', '-f', 'null', '-']).stderr.toString().trim()
+      return !err
+    })())
+    check('range video mp4: transcript text returned', tx.chunks === expected.length && tx.failed === 0 && /video-del 1/.test(tx.text), tx.text)
+
+    // maxSeconds caps piece duration even when audio bitrate is small enough to fit in one byte chunk.
+    const durPieces = splitMp4(file, CHUNK_BYTES, 45)
+    check('mp4 maxSeconds: splits 120s audio into 3 pieces at 45s cap', durPieces.length === 3, `got ${durPieces.length}`)
+  }
   fs.rmSync(tmp, { recursive: true, force: true })
 }
 

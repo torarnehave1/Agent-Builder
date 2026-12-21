@@ -123,14 +123,14 @@ function audioTrack(buf, moov) {
  * Split an MP4/M4A at sample (plain) or fragment (fragmented) boundaries.
  * Returns [{ parts, bytes, startMs }]; each piece is a complete .m4a/.mp4 with the audio track.
  */
-export function splitMp4(buf, maxBytes) {
+export function splitMp4(buf, maxBytes, maxSeconds = 0) {
   const top = mp4Boxes(buf, 0, buf.length)
   const moov = top.find((b) => b.type === 'moov')
   if (!moov) throw new Error('MP4 has no moov box (the recording is incomplete) — cannot split')
   const track = audioTrack(buf, moov)
   if (!track) throw new Error('MP4 has no audio track')
   if (top.some((b) => b.type === 'moof')) return splitFragmentedMp4(buf, top, moov, track, maxBytes)
-  return planPlainMp4(buf, track, maxBytes, buf.length, (start, end) => buf.subarray(start, end))
+  return planPlainMp4(buf, track, maxBytes, buf.length, (start, end) => buf.subarray(start, end), maxSeconds)
 }
 
 /**
@@ -141,18 +141,18 @@ export function splitMp4(buf, maxBytes) {
  * than a Worker's 128 MB be transcribed: only the index and one piece at a time are in memory.
  * Plain (non-fragmented) MP4 only — a fragmented file has no single index to plan from.
  */
-export function planMp4FromMoov(moovBytes, fileLength, maxBytes) {
+export function planMp4FromMoov(moovBytes, fileLength, maxBytes, maxSeconds = 0) {
   const moov = mp4Boxes(moovBytes, 0, moovBytes.length)[0]
   if (!moov || moov.type !== 'moov') throw new Error('planMp4FromMoov needs the moov box')
   const track = audioTrack(moovBytes, moov)
   if (!track) throw new Error('MP4 has no audio track')
-  return planPlainMp4(moovBytes, track, maxBytes, fileLength, (start, end) => ({ start, end }))
+  return planPlainMp4(moovBytes, track, maxBytes, fileLength, (start, end) => ({ start, end }), maxSeconds)
 }
 
 // The plain-MP4 split. buf holds at least the moov box (all index reads are within it); sample
 // offsets are file offsets, checked against fileLength and handed to dataRef(start, end), which
 // returns a view into the file (splitMp4) or a byte range to fetch later (planMp4FromMoov).
-function planPlainMp4(buf, track, maxBytes, fileLength, dataRef) {
+function planPlainMp4(buf, track, maxBytes, fileLength, dataRef, maxSeconds = 0) {
   const { stbl, timescale } = track
   const stsd = child(buf, stbl, 'stsd')
   const stts = child(buf, stbl, 'stts')
@@ -200,6 +200,7 @@ function planPlainMp4(buf, track, maxBytes, fileLength, dataRef) {
     }
   }
 
+  const maxTicks = maxSeconds > 0 ? Math.floor(maxSeconds * timescale) : 0
   const stsdBytes = buf.subarray(stsd.start, stsd.end)
   const pieces = []
   let from = 0
@@ -211,7 +212,7 @@ function planPlainMp4(buf, track, maxBytes, fileLength, dataRef) {
     while (to < usable) {
       const size = sizeOf(to)
       if (offsets[to] + size > fileLength) break // truncated file: stop at the last whole sample
-      if (to > from && dataBytes + size > maxBytes) break
+      if (to > from && (dataBytes + size > maxBytes || (maxTicks > 0 && pieceTicks + durations[to] > maxTicks))) break
       dataBytes += size
       pieceTicks += durations[to]
       to++
@@ -424,8 +425,8 @@ export function splitMp3(buf, maxBytes) {
  * Split a non-WebM recording. Returns { pieces, ext, contentType, format } or null when the
  * format is not one this file can split.
  */
-export function splitAudio(buf, maxBytes) {
-  if (isMp4(buf)) return { pieces: splitMp4(buf, maxBytes), ext: 'm4a', contentType: 'audio/mp4', format: 'MP4/M4A' }
+export function splitAudio(buf, maxBytes, maxSeconds = 0) {
+  if (isMp4(buf)) return { pieces: splitMp4(buf, maxBytes, maxSeconds), ext: 'm4a', contentType: 'audio/mp4', format: 'MP4/M4A' }
   if (isWav(buf)) return { pieces: splitWav(buf, maxBytes), ext: 'wav', contentType: 'audio/wav', format: 'WAV' }
   if (isMp3(buf)) return { pieces: splitMp3(buf, maxBytes), ext: 'mp3', contentType: 'audio/mpeg', format: 'MP3' }
   return null

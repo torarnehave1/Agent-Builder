@@ -116,7 +116,7 @@ if (real && fs.existsSync(real)) {
   const d = fakeEnv()
   await transcribeAudioBytes(d, file, { fileName: 'a.webm' })
   assert.equal(d.calls[0].model, 'whisper-1')
-  assert.deepEqual(Object.keys(ENGINES), ['openai', 'gpt-transcribe', 'cloudflare'], 'the three the apps list')
+  assert.deepEqual(Object.keys(ENGINES), ['openai', 'gpt-transcribe', 'azure-eu-transcribe', 'cloudflare'], 'the four the apps list')
   assert.ok(isEngine('cloudflare') && !isEngine('deepgram') && !isEngine('toString') && !isEngine(undefined))
 }
 

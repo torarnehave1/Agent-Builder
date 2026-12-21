@@ -592,7 +592,7 @@ async function runDirectCalls(env, token, blocks, send, userId, messages = [], e
       }
       // The speech model the person picked in the app (Transkripsjon) wins over the assistant's own
       // argument: a pick in a list must not depend on the assistant repeating it (architect 2026-12-06).
-      const args = name === 'transcribe_contact_recording' && isEngine(turn.transcribeEngine) && 'engine' in props
+      const args = (name === 'transcribe_contact_recording' || name === 'realtime_transcribe_recording') && isEngine(turn.transcribeEngine) && 'engine' in props
         ? { ...input, engine: turn.transcribeEngine }
         : input
       const r = await mcp(env, token, 'tools/call', { name, arguments: args })
@@ -619,7 +619,8 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
   const body = await request.json().catch(() => ({}))
   const { sessionId, message, model: askedModel, authToken, seeded } = body
   const rawContextGraph = extractContextGraph(body, message)
-  const transcribeEngine = isEngine(body.transcribeEngine) ? body.transcribeEngine : null
+  const rawTranscribeEngine = body.transcribeEngine === 'azure-realtime' ? 'azure-eu-transcribe' : body.transcribeEngine
+  const transcribeEngine = isEngine(rawTranscribeEngine) ? rawTranscribeEngine : null
   const auth = authToken
     ? await resolveAuthorizedCallerWithCredentials({ authToken }, env)
     : await resolveAuthorizedCaller(request, env)

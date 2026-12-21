@@ -45,6 +45,7 @@ import { affiliationEdges, interactionEdges, buildNetwork, resolveNames, loadLay
 import { buildInstagramAuthorizeUrl, connectInstagram, getInstagramConnection, getInstagramConnectionByIgUserId, disconnectInstagram, verifyInstagramWebhookSignature, subscribeAccountToWebhooks, getAccountSubscriptions, sendInstagramMessage, ingestInboundMessage, getThreadByGroupId, relayGroupMessageToInstagram, replyWindowState, backfillThreadParticipant } from './instagram.js'
 import { importRecordingFromUrl } from './recording-import.js'
 import { dropboxToPortfolio } from './dropbox-import.js'
+import { transcribeRealtimeRecording } from './realtime-transcribe.js'
 
 // ---------------------------------------------------------------------------
 // The caller's own X-API-Token, for subrequests to workers that authenticate
@@ -3830,6 +3831,44 @@ export default {
             : e.code === 'no_key' ? 403
             : /takes at most/.test(e.message) ? 400
             : /required/.test(e.message) ? 400 : 502
+          return new Response(JSON.stringify({ success: false, error: e.message }), { status, headers: corsHeaders })
+        }
+      }
+
+      // POST /realtime/transcribe — server-side transcription of ONE of the caller's own
+      // Vegvisr Realtime recordings (MP4/M4A up to 1 GB via streaming HTTP Range audio extraction,
+      // or WebM up to 80 MB). Reached by the MCP server's realtime_transcribe_recording tool.
+      // Ownership is verified through realtime-worker using the caller's own token.
+      if (pathname === '/realtime/transcribe' && request.method === 'POST') {
+        const callerAuth = await resolveCallerAuth(request, env)
+        if (!callerAuth.token) {
+          return new Response(JSON.stringify({ error: callerAuth.error }), { status: 401, headers: corsHeaders })
+        }
+        const body = await request.json().catch(() => ({}))
+        const str = (k) => (typeof body[k] === 'string' && body[k].trim() ? body[k].trim() : undefined)
+        const rawEngine = body.engine === 'azure-realtime' ? 'azure-eu-transcribe' : body.engine
+        const input = {
+          key: str('key'),
+          language: str('language'),
+          graphId: str('graphId'),
+          world: str('world'),
+          saveToGraph: body.saveToGraph === true,
+          force: body.force === true,
+          requireUserKey: body.requireUserKey === true,
+          ...(isEngine(rawEngine) ? { engine: rawEngine } : {}),
+        }
+        if (!input.key) {
+          return new Response(JSON.stringify({ success: false, error: 'key is required' }), { status: 400, headers: corsHeaders })
+        }
+        try {
+          const r = await transcribeRealtimeRecording(env, callerAuth, input)
+          return new Response(JSON.stringify(r), { headers: corsHeaders })
+        } catch (e) {
+          const status = e.status
+            || (e.code === 'no_key' ? 403
+              : /No recording with key/i.test(e.message) ? 404
+              : /takes at most|required|not been synced|must be the recording/i.test(e.message) ? 400
+              : 502)
           return new Response(JSON.stringify({ success: false, error: e.message }), { status, headers: corsHeaders })
         }
       }

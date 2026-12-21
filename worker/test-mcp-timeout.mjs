@@ -6,6 +6,7 @@ import { mcp, mcpTimeoutFor, MCP_TIMEOUT_MS } from './converse-compat.js'
 
 assert.equal(MCP_TIMEOUT_MS, 60_000)
 assert.equal(mcpTimeoutFor('tools/call', { name: 'transcribe_contact_recording' }), 300_000, 'transcription: five minutes')
+assert.equal(mcpTimeoutFor('tools/call', { name: 'realtime_transcribe_recording' }), 300_000, 'realtime transcription: five minutes')
 assert.equal(mcpTimeoutFor('tools/call', { name: 'get_graph' }), 60_000, 'another tool: one minute')
 assert.equal(mcpTimeoutFor('tools/list', {}), 60_000, 'listing tools: one minute')
 assert.equal(mcpTimeoutFor('tools/list', { name: 'transcribe_contact_recording' }), 60_000, 'only a call gets the long limit')

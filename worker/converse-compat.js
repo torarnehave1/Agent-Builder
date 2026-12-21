@@ -106,7 +106,10 @@ function parseRpc(text) {
 // 74-minute group conversation on Cloudflare Whisper, 2026-12-06), so that one tool gets five
 // minutes; everything else keeps one (architect 2026-12-06, option A).
 export const MCP_TIMEOUT_MS = 60_000
-export const SLOW_TOOL_TIMEOUT_MS = { transcribe_contact_recording: 5 * 60_000 }
+export const SLOW_TOOL_TIMEOUT_MS = {
+  transcribe_contact_recording: 5 * 60_000,
+  realtime_transcribe_recording: 5 * 60_000,
+}
 export function mcpTimeoutFor(method, params) {
   return method === 'tools/call' && Object.hasOwn(SLOW_TOOL_TIMEOUT_MS, String(params?.name)) ? SLOW_TOOL_TIMEOUT_MS[params.name] : MCP_TIMEOUT_MS
 }
@@ -531,7 +534,7 @@ export async function runCompat({
           const withUrl = SIGNED_URL_TOOLS.has(name) && typeof rawArgs.url === 'string'
             ? { ...rawArgs, url: repairSignedUrl(rawArgs.url, signedUrls) }
             : rawArgs
-          const callArgs = name === 'transcribe_contact_recording' && transcribeEngine && entry.inputSchema?.properties && 'engine' in entry.inputSchema.properties
+          const callArgs = (name === 'transcribe_contact_recording' || name === 'realtime_transcribe_recording') && transcribeEngine && entry.inputSchema?.properties && 'engine' in entry.inputSchema.properties
             ? { ...withUrl, engine: transcribeEngine }
             : withUrl
           const r = await mcp(env, token, 'tools/call', { name, arguments: callArgs }, { transcribeEngine })

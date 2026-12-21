@@ -11,12 +11,17 @@
 // Memory: a Worker has 128 MB. The pieces are Blobs built from views into the one download, and
 // only CONCURRENCY of them are in flight at once, so a 57 MB file stays well under the limit.
 
-import { splitAudio, planMp4FromMoov } from './audio-split.js'
+import { splitAudio, planMp4FromMoov, isMp4 } from './audio-split.js'
 
 export const WHISPER_MAX_BYTES = 24 * 1024 * 1024
 export const CHUNK_BYTES = 8 * 1024 * 1024
 // gpt-4o-transcribe stays sharp and avoids repetition/skips on ~4–5 min pieces (~3 MB M4A).
 export const AZURE_EU_CHUNK_BYTES = 3 * 1024 * 1024
+// OpenAI gpt-transcribe rejects audio longer than 1400 s even when low-bitrate M4A fits under
+// 24 MB. Capping MP4/M4A pieces at 15 min (8 min on Azure EU) avoids that ceiling and guarantees
+// regular [mm:ss] timestamps.
+export const MAX_PIECE_SECONDS = 900
+export const AZURE_EU_MAX_PIECE_SECONDS = 480
 const CONCURRENCY = 4
 
 const ID_EBML = 0x1a45dfa3
@@ -219,16 +224,32 @@ export function segmentParagraphs(segments, pieceStartMs, everyMs = 60_000) {
 export async function transcribeAudioBytes(env, buf, { fileName = 'audio.webm', contentType = 'audio/webm', language = 'no', userId = null, requireUserKey = false, engine = 'openai' } = {}) {
   const chunkLimit = engine === 'azure-eu-transcribe' ? AZURE_EU_CHUNK_BYTES : CHUNK_BYTES
   const singleLimit = engine === 'azure-eu-transcribe' ? AZURE_EU_CHUNK_BYTES : WHISPER_MAX_BYTES
+  const maxSeconds = engine === 'azure-eu-transcribe' ? AZURE_EU_MAX_PIECE_SECONDS : MAX_PIECE_SECONDS
   let pieces
   let pieceExt = null
   if (buf.length <= singleLimit) {
-    pieces = [{ parts: [buf], bytes: buf.length, startMs: 0 }]
+    // Low-bitrate M4A (e.g. 43 min at 48 kbps = 16 MB) or an MP4 video under singleLimit: split
+    // when duration exceeds maxSeconds, or extract pure audio when video dominates the container.
+    let splitSmall = null
+    if (isMp4(buf)) {
+      try {
+        const s = splitAudio(buf, chunkLimit, maxSeconds)
+        if (s && (s.pieces.length > 1 || (s.pieces[0].bytes < buf.length * 0.8))) splitSmall = s
+      } catch { /* fall back to sending original bytes */ }
+    }
+    if (splitSmall) {
+      pieces = splitSmall.pieces
+      pieceExt = splitSmall.ext
+      contentType = splitSmall.contentType
+    } else {
+      pieces = [{ parts: [buf], bytes: buf.length, startMs: 0 }]
+    }
   } else if (isWebm(buf)) {
     pieces = splitWebm(buf, chunkLimit)
   } else {
     // MP4/M4A, WAV, MP3 (audio-split.js). The pieces are files of that kind, whatever the
     // recording was named, so the name and type sent to Whisper come from the splitter.
-    const split = splitAudio(buf, chunkLimit)
+    const split = splitAudio(buf, chunkLimit, maxSeconds)
     if (!split) {
       if (buf.length <= WHISPER_MAX_BYTES) {
         pieces = [{ parts: [buf], bytes: buf.length, startMs: 0 }]
@@ -322,9 +343,79 @@ async function fetchRange(fetchFn, url, start, end) { // [start, end)
   return buf
 }
 
+// Fetch one or many non-contiguous audio byte runs from an MP4.
+// For audio-only M4A there is 1 contiguous run (one plain Range read). For an interleaved video
+// MP4 (e.g. a 290 MB Realtime meeting), video frames sit between every audio chunk, producing
+// hundreds of tiny runs per piece. Streaming ONE Range over [firstStart, lastEnd) and copying
+// ONLY the audio slices as stream chunks arrive keeps subrequests at 1 per piece and memory at
+// the audio piece size (~3–8 MB), discarding all video bytes on the fly.
+async function fetchRangesStreamed(fetchFn, url, ranges) {
+  if (!ranges.length) return new Uint8Array(0)
+  if (ranges.length === 1) return fetchRange(fetchFn, url, ranges[0].start, ranges[0].end)
+
+  let wantBytes = 0
+  const items = ranges.map((r) => {
+    const len = r.end - r.start
+    const dst = wantBytes
+    wantBytes += len
+    return { start: r.start, end: r.end, dst }
+  })
+  const sorted = [...items].sort((a, b) => a.start - b.start)
+  const spanStart = sorted[0].start
+  let spanEnd = sorted[0].end
+  for (const r of sorted) if (r.end > spanEnd) spanEnd = r.end
+
+  const res = await fetchFn(url, { headers: { Range: `bytes=${spanStart}-${spanEnd - 1}` } })
+  if (res.status !== 206) {
+    try { await res.body?.cancel() } catch { /* nothing to release */ }
+    throw new Error(`the server did not answer a Range request (HTTP ${res.status})`)
+  }
+
+  const out = new Uint8Array(wantBytes)
+  let copied = 0
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader()
+    let pos = spanStart
+    let idx = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || !value.length) continue
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value)
+        const chunkEnd = pos + chunk.length
+        while (idx < sorted.length && sorted[idx].end <= pos) idx++
+        for (let j = idx; j < sorted.length && sorted[j].start < chunkEnd; j++) {
+          const r = sorted[j]
+          if (r.end <= pos) continue
+          const ovStart = pos > r.start ? pos : r.start
+          const ovEnd = chunkEnd < r.end ? chunkEnd : r.end
+          out.set(chunk.subarray(ovStart - pos, ovEnd - pos), r.dst + (ovStart - r.start))
+          copied += ovEnd - ovStart
+        }
+        pos = chunkEnd
+        if (pos >= spanEnd) break
+      }
+    } finally {
+      try { await reader.cancel() } catch { /* stream already closed */ }
+    }
+  } else {
+    const buf = new Uint8Array(await res.arrayBuffer())
+    const expectedSpan = spanEnd - spanStart
+    if (buf.length < expectedSpan) throw new Error(`Range ${spanStart}-${spanEnd - 1} returned ${buf.length} bytes`)
+    for (const r of sorted) {
+      out.set(buf.subarray(r.start - spanStart, r.end - spanStart), r.dst)
+      copied += r.end - r.start
+    }
+  }
+  if (copied !== wantBytes) throw new Error(`Range ${spanStart}-${spanEnd - 1} copied ${copied} of ${wantBytes} audio bytes`)
+  return out
+}
+
 /**
  * Transcribe a plain MP4/M4A at `url` of `totalBytes` bytes without holding it in memory.
- * The URL must answer Range requests with 206 (R2 does). Same result shape as transcribeAudioBytes.
+ * The URL must answer Range requests with 206 (R2 does). Works on both audio-only M4A and
+ * interleaved video+audio MP4 (e.g. Vegvisr Realtime recordings). Same result shape as transcribeAudioBytes.
  */
 export async function transcribeMp4FromUrl(env, url, totalBytes, { language = 'no', fetchFn = fetch, userId = null, requireUserKey = false, engine = 'openai' } = {}) {
   const u32 = (b, p) => ((b[p] << 24) >>> 0) + (b[p + 1] << 16) + (b[p + 2] << 8) + b[p + 3]
@@ -350,14 +441,26 @@ export async function transcribeMp4FromUrl(env, url, totalBytes, { language = 'n
   if (moov.end - moov.start > MAX_MOOV_BYTES) throw new Error('the MP4 index is too large')
   const moovBytes = await fetchRange(fetchFn, url, moov.start, moov.end)
   const chunkLimit = engine === 'azure-eu-transcribe' ? AZURE_EU_CHUNK_BYTES : CHUNK_BYTES
-  const pieces = planMp4FromMoov(moovBytes, totalBytes, chunkLimit)
+  const maxSeconds = engine === 'azure-eu-transcribe' ? AZURE_EU_MAX_PIECE_SECONDS : MAX_PIECE_SECONDS
+  const pieces = planMp4FromMoov(moovBytes, totalBytes, chunkLimit, maxSeconds)
   const tooBig = pieces.find(pc => pc.bytes > WHISPER_MAX_BYTES)
   if (tooBig) throw new Error(`An MP4/M4A piece is ${(tooBig.bytes / 1048576).toFixed(1)} MB and cannot be made smaller; Whisper takes at most 24 MB.`)
   const partsOf = async (piece) => {
     const out = []
-    for (const part of piece.parts) {
-      out.push(part instanceof Uint8Array ? part : await fetchRange(fetchFn, url, part.start, part.end))
+    const pendingRanges = []
+    const flushRanges = async () => {
+      if (!pendingRanges.length) return
+      out.push(await fetchRangesStreamed(fetchFn, url, pendingRanges.splice(0)))
     }
+    for (const part of piece.parts) {
+      if (part instanceof Uint8Array) {
+        await flushRanges()
+        out.push(part)
+      } else {
+        pendingRanges.push(part)
+      }
+    }
+    await flushRanges()
     return out
   }
   return whisperPieces(env, pieces, { ext: 'm4a', contentType: 'audio/mp4', language, concurrency: RANGE_CONCURRENCY, partsOf, keyOpts: { userId, requireUserKey }, engine })

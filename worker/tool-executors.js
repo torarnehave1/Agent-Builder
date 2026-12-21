@@ -18920,7 +18920,7 @@ async function executeMcpCall(input, env) {
   // fields in before they're lost, rather than requiring the model to get the shape right.
   const effectiveArguments = (input.arguments && typeof input.arguments === 'object') ? { ...input.arguments } : {}
   // The speech model picked in the app wins over the assistant's own argument (2026-12-06).
-  if (String(input.tool_name || '').trim() === 'transcribe_contact_recording' && isEngine(input.transcribeEngine)) effectiveArguments.engine = input.transcribeEngine
+  const _txTool = String(input.tool_name || '').trim(); const _txEng = input.transcribeEngine === 'azure-realtime' ? 'azure-eu-transcribe' : input.transcribeEngine; if ((_txTool === 'transcribe_contact_recording' || _txTool === 'realtime_transcribe_recording') && isEngine(_txEng)) effectiveArguments.engine = _txEng
   if (typeof input.code === 'string' && typeof effectiveArguments.code !== 'string') {
     effectiveArguments.code = input.code
   }
