@@ -67,6 +67,7 @@ export function resolveAzureRequestUrl(endpoint, deployment, apiFormat) {
     return u.toString()
   }
   // OpenAI-compatible (Azure OpenAI or Azure AI Foundry)
+  if (/\/responses$/i.test(path)) return u.toString()
   if (/\/chat\/completions$/i.test(path)) {
     if (/\/models\/chat\/completions$/i.test(path) && !u.searchParams.has('api-version')) {
       u.searchParams.set('api-version', '2024-05-01-preview')
@@ -359,13 +360,15 @@ export function openAiToAnthropicPayload({ deployment, messages, tools, maxToken
     anthropicTools[anthropicTools.length - 1].cache_control = { type: 'ephemeral' }
   }
 
-  // Mark the last block of the last user message as cacheable so multi-round tool loops
-  // read the prefix from cache (~90% cheaper and doesn't burn UncachedInputTokens quota).
-  for (let i = out.length - 1; i >= 0; i--) {
+  // Mark the last two user messages as cacheable (up to 4 breakpoints total: tools, system,
+  // previous user turn, current user turn) so both intra-turn tool rounds and follow-up turns
+  // read the prefix from cache (~90% cheaper and avoids UncachedInputTokens quota churn).
+  let userMarks = 0
+  for (let i = out.length - 1; i >= 0 && userMarks < 2; i--) {
     if (out[i].role === 'user' && Array.isArray(out[i].content) && out[i].content.length) {
       const lastBlock = out[i].content[out[i].content.length - 1]
       out[i].content[out[i].content.length - 1] = { ...lastBlock, cache_control: { type: 'ephemeral' } }
-      break
+      userMarks++
     }
   }
 
@@ -408,9 +411,320 @@ export function anthropicToOpenAiResponse(data) {
   }
 }
 
+/** Parse an Anthropic Messages SSE stream into the OpenAI-shaped response, forwarding text deltas live. */
+async function readAnthropicStream(res, onDelta) {
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ''
+  let text = ''
+  const blocks = new Map()
+  const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  const handle = (raw) => {
+    let data = ''
+    for (const line of raw.split(/\r?\n/)) {
+      if (line.startsWith('data:')) data += line.slice(5).trimStart()
+    }
+    if (!data || data === '[DONE]') return
+    let ev
+    try { ev = JSON.parse(data) } catch { return }
+    if (ev.type === 'message_start' && ev.message?.usage) {
+      const u = ev.message.usage
+      usage.input_tokens = Number(u.input_tokens) || usage.input_tokens
+      usage.cache_read_input_tokens = Number(u.cache_read_input_tokens) || usage.cache_read_input_tokens
+      usage.cache_creation_input_tokens = Number(u.cache_creation_input_tokens) || usage.cache_creation_input_tokens
+    } else if (ev.type === 'content_block_start' && ev.content_block) {
+      const b = ev.content_block
+      if (b.type === 'tool_use') {
+        blocks.set(ev.index, { type: 'tool_use', id: b.id, name: b.name, json: '', input: b.input })
+      } else if (b.type === 'text') {
+        blocks.set(ev.index, { type: 'text' })
+        if (b.text) { text += b.text; onDelta?.(b.text) }
+      }
+    } else if (ev.type === 'content_block_delta' && ev.delta) {
+      if (ev.delta.type === 'text_delta' && ev.delta.text) {
+        text += ev.delta.text
+        onDelta?.(ev.delta.text)
+      } else if (ev.delta.type === 'input_json_delta' && ev.delta.partial_json) {
+        const cur = blocks.get(ev.index)
+        if (cur && cur.type === 'tool_use') cur.json += ev.delta.partial_json
+      }
+    } else if (ev.type === 'message_delta' && ev.usage) {
+      const u = ev.usage
+      if (u.output_tokens != null) usage.output_tokens = Number(u.output_tokens) || usage.output_tokens
+      if (u.input_tokens != null) usage.input_tokens = Number(u.input_tokens) || usage.input_tokens
+      if (u.cache_read_input_tokens != null) usage.cache_read_input_tokens = Number(u.cache_read_input_tokens) || usage.cache_read_input_tokens
+      if (u.cache_creation_input_tokens != null) usage.cache_creation_input_tokens = Number(u.cache_creation_input_tokens) || usage.cache_creation_input_tokens
+    }
+  }
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    let cut
+    while ((cut = buf.indexOf('\n\n')) >= 0) {
+      handle(buf.slice(0, cut))
+      buf = buf.slice(cut + 2)
+    }
+  }
+  if (buf.trim()) handle(buf)
+  const toolCalls = [...blocks.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, b]) => b)
+    .filter((b) => b.type === 'tool_use')
+    .map((b) => {
+      let args = b.json.trim()
+      if (!args) args = JSON.stringify(b.input && typeof b.input === 'object' ? b.input : {})
+      return { id: b.id, type: 'function', function: { name: b.name, arguments: args } }
+    })
+  return {
+    choices: [{ message: { role: 'assistant', content: text || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) } }],
+    usage: {
+      prompt_tokens: usage.input_tokens,
+      completion_tokens: usage.output_tokens,
+      cache_read_input_tokens: usage.cache_read_input_tokens,
+      cache_creation_input_tokens: usage.cache_creation_input_tokens,
+    },
+  }
+}
+
+/** Parse an OpenAI chat-completions SSE stream into the standard response shape, forwarding text deltas live. */
+async function readOpenAiStream(res, onDelta) {
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ''
+  let text = ''
+  const calls = new Map()
+  let usage = null
+  const handle = (raw) => {
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.startsWith('data:')) continue
+      const data = line.slice(5).trim()
+      if (!data || data === '[DONE]') continue
+      let chunk
+      try { chunk = JSON.parse(data) } catch { continue }
+      if (chunk.usage) usage = chunk.usage
+      const delta = chunk.choices?.[0]?.delta
+      if (!delta) continue
+      if (typeof delta.content === 'string' && delta.content) {
+        text += delta.content
+        onDelta?.(delta.content)
+      }
+      if (Array.isArray(delta.tool_calls)) {
+        for (const tc of delta.tool_calls) {
+          const idx = Number(tc.index ?? 0)
+          const cur = calls.get(idx) || { id: '', type: 'function', function: { name: '', arguments: '' } }
+          if (tc.id) cur.id = tc.id
+          if (tc.function?.name) cur.function.name += tc.function.name
+          if (tc.function?.arguments) cur.function.arguments += tc.function.arguments
+          calls.set(idx, cur)
+        }
+      }
+    }
+  }
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    let cut
+    while ((cut = buf.indexOf('\n\n')) >= 0) {
+      handle(buf.slice(0, cut))
+      buf = buf.slice(cut + 2)
+    }
+  }
+  if (buf.trim()) handle(buf)
+  const toolCalls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c)
+  return {
+    choices: [{ message: { role: 'assistant', content: text || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) } }],
+    ...(usage ? { usage } : {}),
+  }
+}
+
+/** Convert OpenAI chat messages + tools into an OpenAI Responses API (/v1/responses) body. */
+export function openAiToResponsesPayload({ deployment, messages, tools, maxTokens = 8192 }) {
+  const instructions = []
+  const input = []
+  let callCounter = 0
+
+  for (const m of messages || []) {
+    if (m.role === 'system') {
+      if (typeof m.content === 'string' && m.content.trim()) instructions.push(m.content)
+      continue
+    }
+    if (m.role === 'user') {
+      if (typeof m.content === 'string') {
+        if (m.content) input.push({ role: 'user', content: [{ type: 'input_text', text: m.content }] })
+      } else if (Array.isArray(m.content)) {
+        const content = []
+        for (const p of m.content) {
+          if (p?.type === 'text' && p.text) content.push({ type: 'input_text', text: p.text })
+          else if (p?.type === 'image_url' && p.image_url?.url) content.push({ type: 'input_image', image_url: p.image_url.url })
+        }
+        if (content.length) input.push({ role: 'user', content })
+      }
+      continue
+    }
+    if (m.role === 'assistant') {
+      if (typeof m.content === 'string' && m.content) {
+        input.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: m.content }] })
+      }
+      for (const tc of m.tool_calls || []) {
+        const callId = tc.id || `call_${++callCounter}`
+        const args = typeof tc.function?.arguments === 'string'
+          ? tc.function.arguments
+          : JSON.stringify(tc.function?.arguments || {})
+        input.push({ type: 'function_call', call_id: callId, name: tc.function?.name || '', arguments: args })
+      }
+      continue
+    }
+    if (m.role === 'tool') {
+      const output = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')
+      input.push({ type: 'function_call_output', call_id: m.tool_call_id || `call_${++callCounter}`, output })
+    }
+  }
+
+  const respTools = (tools || [])
+    .map((t) => ({
+      type: 'function',
+      name: t.function?.name || t.name,
+      description: t.function?.description || t.description || '',
+      parameters: t.function?.parameters || t.parameters || { type: 'object', properties: {} },
+    }))
+    .filter((t) => t.name)
+
+  return {
+    model: deployment,
+    ...(instructions.length ? { instructions: instructions.join('\n\n') } : {}),
+    input,
+    ...(respTools.length ? { tools: respTools, tool_choice: 'auto' } : {}),
+    max_output_tokens: maxTokens,
+    store: false,
+    reasoning: { effort: 'low' },
+  }
+}
+
+/** Convert an OpenAI Responses API JSON body into the OpenAI Chat Completions shape used by runCompat. */
+export function responsesToOpenAiResponse(data) {
+  let text = ''
+  const toolCalls = []
+  for (const item of data?.output || []) {
+    if (item?.type === 'message') {
+      for (const c of item.content || []) {
+        if ((c?.type === 'output_text' || c?.type === 'text') && typeof c.text === 'string') text += c.text
+      }
+    } else if (item?.type === 'function_call') {
+      toolCalls.push({
+        id: item.call_id || item.id || `call_${toolCalls.length + 1}`,
+        type: 'function',
+        function: {
+          name: item.name || '',
+          arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments || {}),
+        },
+      })
+    }
+  }
+  if (!text && typeof data?.output_text === 'string') text = data.output_text
+  const u = data?.usage || {}
+  const cached = Number(u.input_tokens_details?.cached_tokens || 0)
+  return {
+    choices: [{ message: { role: 'assistant', content: text || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) } }],
+    usage: {
+      prompt_tokens: Number(u.input_tokens || 0),
+      completion_tokens: Number(u.output_tokens || 0),
+      ...(cached ? { prompt_tokens_details: { cached_tokens: cached } } : {}),
+    },
+  }
+}
+
+/** Parse an OpenAI Responses API SSE stream into the standard response shape, forwarding text deltas live. */
+async function readResponsesStream(res, onDelta) {
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ''
+  let text = ''
+  const calls = new Map()
+  let finalResponse = null
+  let streamError = null
+
+  const handle = (raw) => {
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.startsWith('data:')) continue
+      const data = line.slice(5).trim()
+      if (!data || data === '[DONE]') continue
+      let d
+      try { d = JSON.parse(data) } catch { continue }
+      if (d.type === 'response.output_text.delta' && typeof d.delta === 'string' && d.delta) {
+        text += d.delta
+        onDelta?.(d.delta)
+      } else if (d.type === 'response.output_item.added' && d.item?.type === 'function_call') {
+        const idx = Number(d.output_index ?? calls.size)
+        calls.set(idx, {
+          id: d.item.call_id || d.item.id || '',
+          type: 'function',
+          function: { name: d.item.name || '', arguments: d.item.arguments || '' },
+        })
+      } else if (d.type === 'response.function_call_arguments.delta') {
+        const idx = Number(d.output_index ?? 0)
+        const cur = calls.get(idx) || { id: '', type: 'function', function: { name: '', arguments: '' } }
+        if (typeof d.delta === 'string') cur.function.arguments += d.delta
+        calls.set(idx, cur)
+      } else if (d.type === 'response.function_call_arguments.done') {
+        const idx = Number(d.output_index ?? 0)
+        const cur = calls.get(idx) || { id: '', type: 'function', function: { name: '', arguments: '' } }
+        if (typeof d.arguments === 'string') cur.function.arguments = d.arguments
+        calls.set(idx, cur)
+      } else if (d.type === 'response.output_item.done' && d.item?.type === 'function_call') {
+        const idx = Number(d.output_index ?? calls.size)
+        calls.set(idx, {
+          id: d.item.call_id || d.item.id || `call_${idx + 1}`,
+          type: 'function',
+          function: {
+            name: d.item.name || '',
+            arguments: typeof d.item.arguments === 'string' ? d.item.arguments : JSON.stringify(d.item.arguments || {}),
+          },
+        })
+      } else if (d.type === 'response.completed' || d.type === 'response.incomplete' || d.type === 'response.done') {
+        if (d.response) finalResponse = d.response
+      } else if (d.type === 'response.failed') {
+        streamError = d.response?.error || d.error || { message: 'Azure Responses stream failed.' }
+      } else if (d.type === 'error') {
+        streamError = d.error || d
+      }
+    }
+  }
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    let cut
+    while ((cut = buf.indexOf('\n\n')) >= 0) {
+      handle(buf.slice(0, cut))
+      buf = buf.slice(cut + 2)
+    }
+  }
+  if (buf.trim()) handle(buf)
+  if (streamError) return { error: streamError }
+  const converted = finalResponse ? responsesToOpenAiResponse(finalResponse) : null
+  const streamedCalls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c)
+  const finalCalls = streamedCalls.length ? streamedCalls : (converted?.choices?.[0]?.message?.tool_calls || [])
+  const finalText = text || converted?.choices?.[0]?.message?.content || null
+  return {
+    data: {
+      choices: [{ message: { role: 'assistant', content: finalText, ...(finalCalls.length ? { tool_calls: finalCalls } : {}) } }],
+      ...(converted?.usage ? { usage: converted.usage } : {}),
+    },
+  }
+}
+
 /** Build a runCompat-compatible provider for a user's dynamic Azure model. */
 export function createAzureProvider(modelCfg, apiKey, fetchFn = fetch) {
   const url = resolveAzureRequestUrl(modelCfg.endpoint, modelCfg.deployment, modelCfg.apiFormat)
+  const usesResponsesApi = modelCfg.apiFormat !== 'anthropic'
+    && (/\/responses(\?|$)/i.test(url) || /^gpt-6/i.test(modelCfg.deployment))
+  const responsesUrl = usesResponsesApi
+    ? url
+      .replace(/\/openai\/deployments\/[^/]+\/chat\/completions(\?.*)?$/i, '/openai/v1/responses')
+      .replace(/\/chat\/completions(\?.*)?$/i, '/responses$1')
+    : url
   return {
     name: 'azure',
     label: `Azure (${modelCfg.name})`,
@@ -419,9 +733,11 @@ export function createAzureProvider(modelCfg, apiKey, fetchFn = fetch) {
     keepReasoning: false,
     configured: Boolean(apiKey),
     missing: 'Ingen Azure API-nøkkel funnet. Legg inn nøkkel på modellen eller under Mine nøkler → Azure.',
-    async send({ messages, tools }) {
+    async send({ messages, tools, onDelta }) {
+      const wantStream = typeof onDelta === 'function'
       if (modelCfg.apiFormat === 'anthropic') {
         const payload = openAiToAnthropicPayload({ deployment: modelCfg.deployment, messages, tools, maxTokens: 8192 })
+        if (wantStream) payload.stream = true
         const res = await fetchFn(url, {
           method: 'POST',
           headers: {
@@ -432,30 +748,95 @@ export function createAzureProvider(modelCfg, apiKey, fetchFn = fetch) {
           },
           body: JSON.stringify(payload),
         })
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}))
+          return { ok: false, status: res.status, data }
+        }
+        const ct = String(res.headers?.get?.('content-type') || '').toLowerCase()
+        if (wantStream && res.body && ct.includes('text/event-stream')) {
+          return { ok: true, status: res.status, data: await readAnthropicStream(res, onDelta), streamed: true }
+        }
         const data = await res.json().catch(() => ({}))
-        if (!res.ok) return { ok: false, status: res.status, data }
         return { ok: true, status: res.status, data: anthropicToOpenAiResponse(data) }
       }
 
-      // OpenAI-compatible Azure endpoint
-      const usesCompletionTokens = /^(gpt-5|o1|o3|o4)/i.test(modelCfg.deployment)
-      const body = {
-        model: modelCfg.deployment,
-        messages,
-        ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
-        ...(usesCompletionTokens ? { max_completion_tokens: 8192 } : { max_tokens: 8192 }),
+      // OpenAI Responses API (/v1/responses) — required by Azure reasoning models like gpt-6*
+      // when using function tools (Azure rejects function tools on /v1/chat/completions unless
+      // reasoning_effort='none', and gpt-6.3-astra does not support 'none').
+      if (usesResponsesApi) {
+        const payload = openAiToResponsesPayload({ deployment: modelCfg.deployment, messages, tools, maxTokens: 8192 })
+        if (wantStream) payload.stream = true
+        const res = await fetchFn(responsesUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'api-key': apiKey,
+          },
+          body: JSON.stringify(payload),
+        })
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}))
+          return { ok: false, status: res.status, data }
+        }
+        const ct = String(res.headers?.get?.('content-type') || '').toLowerCase()
+        if (wantStream && res.body && ct.includes('text/event-stream')) {
+          const parsed = await readResponsesStream(res, onDelta)
+          if (parsed.error) return { ok: false, status: 502, data: { error: parsed.error } }
+          return { ok: true, status: res.status, data: parsed.data, streamed: true }
+        }
+        const data = await res.json().catch(() => ({}))
+        return { ok: true, status: res.status, data: responsesToOpenAiResponse(data) }
       }
-      if (tools?.length && /^gpt-5\.6/i.test(modelCfg.deployment)) body.reasoning_effort = 'none'
-      const res = await fetchFn(url, {
+
+      // OpenAI-compatible Azure Chat Completions endpoint (gpt-5*, o1/o3/o4 require max_completion_tokens)
+      const usesCompletionTokens = /^(gpt-5|gpt-6|o1|o3|o4)/i.test(modelCfg.deployment)
+      const makeBody = (withStreamOpts) => {
+        const b = {
+          model: modelCfg.deployment,
+          messages,
+          ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
+          ...(usesCompletionTokens ? { max_completion_tokens: 8192 } : { max_tokens: 8192 }),
+        }
+        if (tools?.length && /^gpt-5\.6/i.test(modelCfg.deployment)) b.reasoning_effort = 'none'
+        if (wantStream) {
+          b.stream = true
+          if (withStreamOpts) b.stream_options = { include_usage: true }
+        }
+        return b
+      }
+      let res = await fetchFn(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'api-key': apiKey,
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(makeBody(true)),
       })
+      if (!res.ok && wantStream && res.status === 400) {
+        const errData = await res.json().catch(() => ({}))
+        if (/stream_options/i.test(JSON.stringify(errData))) {
+          res = await fetchFn(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'api-key': apiKey,
+            },
+            body: JSON.stringify(makeBody(false)),
+          })
+        } else {
+          return { ok: false, status: res.status, data: errData }
+        }
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        return { ok: false, status: res.status, data }
+      }
+      const ct = String(res.headers?.get?.('content-type') || '').toLowerCase()
+      if (wantStream && res.body && ct.includes('text/event-stream')) {
+        return { ok: true, status: res.status, data: await readOpenAiStream(res, onDelta), streamed: true }
+      }
       const data = await res.json().catch(() => ({}))
-      return { ok: res.ok, status: res.status, data }
+      return { ok: true, status: res.status, data }
     },
   }
 }

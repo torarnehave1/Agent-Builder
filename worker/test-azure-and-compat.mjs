@@ -9,7 +9,10 @@ import {
   openAiToAnthropicPayload, anthropicToOpenAiResponse, createAzureProvider,
 } from './azure-models.js'
 import { connectorCompatCatalogBlock } from './connectors.js'
-import { fitMessagesToBudget, toCompatMessages } from './converse-compat.js'
+import {
+  fitMessagesToBudget, rankTools, toCompatMessages,
+  createSignedUrlIndex, indexSignedUrls, repairSignedUrl, runCompat,
+} from './converse-compat.js'
 
 function d1() {
   const db = new DatabaseSync(':memory:')
@@ -208,5 +211,233 @@ const fitted = fitMessagesToBudget([{ role: 'system', content: 'sys' }, ...compa
 assert.equal(fitted.trimmed, true)
 assert.ok(fitted.messages.length < compatMsgs.length + 1, 'oldest turns dropped when over budget')
 assert.equal(fitted.messages[0].role, 'system')
+
+// 7. Regression: flow node instructions survive a Yes confirmation turn and even older turns (Luna / SOD-OPP-0013)
+const flowNodeText =
+  'Node flow of graph "Nytt SOD-OPP produkt (Stine)" (version 25).\n' +
+  'label: Nytt SOD-OPP produkt (Stine)\n' +
+  'type: flow\n' +
+  'metadata: ' + JSON.stringify({ inputs: { bildeUrl: '...', pdfUrl: '...', sku: 'SOD-OPP-0013' }, kind: 'vegr-flow', status: 'test' }) + '\n' +
+  'info (2500 chars):\n' + 'X'.repeat(900) + '\n3. Last opp alle PNG-ene og PDF-en med photos_upload_from_url\n'
+const confirmTurns = [
+  { role: 'user', content: 'Kjør flow på SOD-OPP-0013' },
+  { role: 'assistant', content: { fmt: 'openai', msg: { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'get_graph', arguments: '{"graphId":"flow-1","nodeId":"flow"}' } }] } } },
+  { role: 'tool', content: { fmt: 'openai', msg: { role: 'tool', tool_call_id: 'c1', content: flowNodeText } } },
+  { role: 'assistant', content: { fmt: 'openai', msg: { role: 'assistant', content: null, tool_calls: [{ id: 'c2', type: 'function', function: { name: 'get_graph', arguments: '{"graphId":"plan-1","nodeId":"oppskrifter-canva"}' } }] } } },
+  { role: 'tool', content: { fmt: 'openai', msg: { role: 'tool', tool_call_id: 'c2', content: 'SOD-OPP-0013 | Lett kosegenser | DAF1ROMhClM' } } },
+  { role: 'assistant', content: { fmt: 'openai', msg: { role: 'assistant', content: 'Vil du at jeg skal fortsette?' } } },
+  { role: 'user', content: 'Yes' },
+]
+const afterYes = toCompatMessages(confirmTurns, { images: true })
+const flowMsg = afterYes.find((m) => m.role === 'tool' && m.tool_call_id === 'c1')
+assert.ok(flowMsg.content.includes('photos_upload_from_url'), 'flow node instructions stay intact after Yes confirmation')
+assert.ok(!flowMsg.content.includes('trimmed earlier tool result'), 'recent user turns are not trimmed')
+
+// Even after 5 more user turns, flow node keeps up to 4500 chars (not chopped at 800)
+const longAfterFlow = [
+  ...confirmTurns,
+  { role: 'assistant', content: { fmt: 'openai', msg: { role: 'assistant', content: 'Done' } } },
+  { role: 'user', content: 'Turn 3' },
+  { role: 'assistant', content: { fmt: 'openai', msg: { role: 'assistant', content: 'ok 3' } } },
+  { role: 'user', content: 'Turn 4' },
+  { role: 'assistant', content: { fmt: 'openai', msg: { role: 'assistant', content: 'ok 4' } } },
+  { role: 'user', content: 'Turn 5' },
+  { role: 'assistant', content: { fmt: 'openai', msg: { role: 'assistant', content: 'ok 5' } } },
+  { role: 'user', content: 'Turn 6' },
+]
+const afterMany = toCompatMessages(longAfterFlow, { images: true })
+const oldFlowMsg = afterMany.find((m) => m.role === 'tool' && m.tool_call_id === 'c1')
+assert.ok(oldFlowMsg.content.includes('photos_upload_from_url'), 'flow node instructions survive even after 6 user turns')
+
+// 8. rankTools matches exact tool names first and finds photos_upload_from_url for PDF queries
+const rankedPdf = rankTools([
+  { name: 'import_recording_from_url', description: 'Copy ONE audio file from a direct https URL.' },
+  { name: 'photos_upload_from_url', description: 'Copy an image or PDF from an HTTPS URL (e.g. Canva export) into an album and return its permanent CDN URL.' },
+  { name: 'create_node_upload', description: 'Upload a large text file as node content.' },
+], 'upload PDF to album permanent URL')
+assert.equal(rankedPdf[0].name, 'photos_upload_from_url')
+
+const rankedExact = rankTools([
+  { name: 'album_list', description: 'List albums.' },
+  { name: 'photos_upload_from_url', description: 'Copy an image or PDF into an album.' },
+  { name: 'get_album_images', description: 'Get album images.' },
+], 'photos_upload_from_url')
+assert.equal(rankedExact[0].name, 'photos_upload_from_url')
+
+// 9. Regression: verbatim Canva presigned URL recovery prevents LLM copy-corruption HTTP 400/403
+const exactPng4 = 'https://export-download.canva.com/cLEs/DAESGfOcLEs/-1/0/0004-4133704230191030181.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA%2F20261218%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261218T100403Z&X-Amz-Expires=29090&X-Amz-Signature=7f65202355428b470265282e69b69cd438603e126d86565b3aa923019e997cb6&response-expires=Fri%2C%2018%20Dec%202026%2018%3A08%3A53%20GMT'
+const exactPdf = 'https://export-download.canva.com/cLEs/DAESGfOcLEs/-1/0-2073307399523292631.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=2f838f64c7af61d383da29c13082bbdf11621f69b7106dd279f7fee2a2ccab8f&response-expires=Fri%2C%2018%20Dec%202026%2018%3A26%3A42%20GMT'
+const idx = createSignedUrlIndex([
+  { role: 'tool', content: { fmt: 'openai', msg: { role: 'tool', tool_call_id: 'e1', content: JSON.stringify({ job: { status: 'success', urls: [exactPng4] } }) } } },
+])
+indexSignedUrls(idx, JSON.stringify({ job: { status: 'success', urls: [exactPdf] } }))
+
+// Case A: LLM dropped %20 into literal spaces
+const mangledSpaces = exactPng4.replace('18%20Dec%202026', '18 Dec 2026')
+assert.equal(repairSignedUrl(mangledSpaces, idx), exactPng4)
+
+// Case B: LLM corrupted a hex char in X-Amz-Signature
+const mangledSig = exactPng4.replace('7f652023', '7f652024')
+assert.equal(repairSignedUrl(mangledSig, idx), exactPng4)
+
+// Case C: LLM slipped a digit in the random hash portion of the PNG filename
+const mangledHash = exactPng4.replace('4133704230191030181.png', '4133704230191030189.png').replace('7f652023', '00000000')
+assert.equal(repairSignedUrl(mangledHash, idx), exactPng4)
+
+// Case D: Canva PDF with truncated query string
+const mangledPdf = 'https://export-download.canva.com/cLEs/DAESGfOcLEs/-1/0-2073307399523292631.pdf?X-Amz-Signature=bad'
+assert.equal(repairSignedUrl(mangledPdf, idx), exactPdf)
+
+// Case E: Unindexed external URL still encodes literal spaces safely
+assert.equal(repairSignedUrl('https://cdn.example.com/a b.png', idx), 'https://cdn.example.com/a%20b.png')
+
+// 10. runCompat exposes and executes preloaded localTools (Chrome extension browser_open)
+{
+  const seenToolNames = []
+  const localCalls = []
+  let round = 0
+  const mockEnv = {
+    KG_WORKER: {
+      async fetch() {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'get_graph', description: 'Read graph', inputSchema: { type: 'object', properties: {} } }] } }), { status: 200 })
+      },
+    },
+  }
+  const events = []
+  const saved = []
+  const res = await runCompat({
+    env: mockEnv,
+    auth: { userId: 'u1', email: 'u1@example.com', role: 'Superadmin' },
+    token: 'tok',
+    model: 'azure/claude-sonnet-5-5',
+    turns: [{ role: 'user', content: 'Open https://example.com' }],
+    save: async (t) => { saved.push(t) },
+    send: (ev, data) => { events.push({ ev, data }) },
+    system: 'System prompt with browser rules',
+    localTools: [{
+      name: 'browser_open',
+      description: 'Open a web page in Chrome',
+      inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+      preload: true,
+      run: async (callId, input) => {
+        localCalls.push({ callId, input })
+        events.push({ ev: 'tool_result', data: { callId, tool: 'browser_open', success: true, summary: 'browser_open: ok' } })
+        return '<untrusted_page_data>\n{"tabId":7,"title":"Example"}\n</untrusted_page_data>'
+      },
+    }],
+    providerOverride: {
+      name: 'azure',
+      label: 'Azure',
+      configured: true,
+      async send({ tools }) {
+        round++
+        if (round === 1) {
+          seenToolNames.push(...tools.map((t) => t.function.name))
+          return {
+            ok: true, status: 200,
+            data: {
+              choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'c_1', type: 'function', function: { name: 'browser_open', arguments: '{"url":"https://example.com"}' } }] } }],
+              usage: { prompt_tokens: 100, completion_tokens: 20 },
+            },
+          }
+        }
+        return {
+          ok: true, status: 200,
+          data: {
+            choices: [{ message: { role: 'assistant', content: 'Opened tab 7.' } }],
+            usage: { prompt_tokens: 120, completion_tokens: 10 },
+          },
+        }
+      },
+    },
+  })
+  assert.equal(res.stopReason, 'end_turn')
+  assert.ok(seenToolNames.includes('browser_open'), 'browser_open is preloaded on round 1')
+  assert.equal(localCalls.length, 1)
+  assert.deepEqual(localCalls[0].input, { url: 'https://example.com' })
+  assert.ok(saved.some((s) => s.role === 'tool' && String(s.content?.msg?.content).includes('"tabId":7')), 'tool result saved in transcript')
+}
+
+// 11. Regression: gpt-6* Azure deployments route to /v1/responses (supports function tools + reasoning + SSE streaming)
+{
+  let capturedUrl = null
+  let capturedBody = null
+  const gpt6 = createAzureProvider(
+    { id: 'gpt-6.3-astra', name: 'gpt-6.3-astra', endpoint: 'https://vegraichat.services.ai.azure.com/openai/v1', deployment: 'gpt-6.3-astra', apiFormat: 'openai' },
+    'az-key',
+    async (url, init) => {
+      capturedUrl = url
+      capturedBody = JSON.parse(init.body)
+      const sse = [
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Hei "}\n\n',
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"verden"}\n\n',
+        'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"call_42","name":"read_graph","arguments":""}}\n\n',
+        'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\\"graphId\\":\\"g-9\\"}"}\n\n',
+        'event: response.completed\ndata: {"type":"response.completed","response":{"output":[],"usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":20},"output_tokens":4}}}\n\n',
+      ].join('')
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    },
+  )
+  const chunks = []
+  const r = await gpt6.send({
+    messages: [{ role: 'system', content: 'Du er hjelpsom.' }, { role: 'user', content: 'Hei' }],
+    tools: [{ type: 'function', function: { name: 'read_graph', description: 'Read a graph', parameters: { type: 'object', properties: {} } } }],
+    onDelta: (c) => chunks.push(c),
+  })
+  assert.equal(r.ok, true)
+  assert.equal(r.streamed, true)
+  assert.equal(capturedUrl, 'https://vegraichat.services.ai.azure.com/openai/v1/responses')
+  assert.equal(capturedBody.instructions, 'Du er hjelpsom.')
+  assert.equal(capturedBody.max_output_tokens, 8192)
+  assert.equal(capturedBody.store, false)
+  assert.equal(capturedBody.tools[0].name, 'read_graph')
+  assert.equal(capturedBody.stream, true)
+  assert.deepEqual(chunks, ['Hei ', 'verden'])
+  assert.equal(r.data.choices[0].message.content, 'Hei verden')
+  assert.equal(r.data.choices[0].message.tool_calls[0].id, 'call_42')
+  assert.equal(r.data.choices[0].message.tool_calls[0].function.name, 'read_graph')
+  assert.equal(r.data.choices[0].message.tool_calls[0].function.arguments, '{"graphId":"g-9"}')
+  assert.equal(r.data.usage.prompt_tokens, 50)
+  assert.equal(r.data.usage.prompt_tokens_details.cached_tokens, 20)
+}
+
+{
+  const azAnthropic = createAzureProvider(
+    { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', endpoint: 'https://vegraichat.services.ai.azure.com/anthropic', deployment: 'claude-sonnet-5-5', apiFormat: 'anthropic' },
+    'az-key',
+    async () => {
+      const sse = [
+        'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":12,"cache_read_input_tokens":5000,"cache_creation_input_tokens":200}}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Publiserer "}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"nå."}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu_9","name":"publish_graph","input":{}}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"graphId\\":\\"g-1\\"}"}}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":18}}\n\n',
+      ].join('')
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    },
+  )
+  const chunks = []
+  const r = await azAnthropic.send({ messages: [{ role: 'user', content: 'Publiser' }], tools: [], onDelta: (c) => chunks.push(c) })
+  assert.equal(r.ok, true)
+  assert.equal(r.streamed, true)
+  assert.deepEqual(chunks, ['Publiserer ', 'nå.'])
+  assert.equal(r.data.choices[0].message.content, 'Publiserer nå.')
+  assert.equal(r.data.choices[0].message.tool_calls[0].function.name, 'publish_graph')
+  assert.equal(r.data.choices[0].message.tool_calls[0].function.arguments, '{"graphId":"g-1"}')
+  assert.equal(r.data.usage.cache_read_input_tokens, 5000)
+  assert.equal(r.data.usage.completion_tokens, 18)
+}
+
+// 12. Exact tool-name search returns only exact match(es) to keep Azure tools[] cache-stable
+{
+  const hits = rankTools([
+    { name: 'publish_graph', description: 'Publish a graph.' },
+    { name: 'unpublish_graph', description: 'Unpublish a graph.' },
+    { name: 'create_graph', description: 'Create a graph.' },
+  ], 'publish_graph')
+  assert.deepEqual(hits.map((h) => h.name), ['publish_graph'])
+}
 
 console.log('test-azure-and-compat: all passed')

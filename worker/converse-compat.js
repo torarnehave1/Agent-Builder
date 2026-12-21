@@ -18,9 +18,74 @@ const MCP_URL = 'https://knowledge.vegvisr.org/mcp'
 const MAX_ROUNDS = 20
 const MAX_LOADED = 100
 const MAX_RESULT_CHARS = 24_000
-const OLD_TOOL_RESULT_CHARS = 800
+const OLD_TOOL_RESULT_CHARS = 1_200
+const FLOW_TOOL_RESULT_CHARS = 4_500
+const RECENT_USER_TURNS = 6
 export const MAX_HISTORY_CHARS = 100_000
 const SEARCH_HITS = 8
+const URL_RE = /https:\/\/[^\s"'<>\\]+/g
+const SIGNED_URL_TOOLS = new Set(['photos_upload_from_url', 'import_recording_from_url', 'vemotion_import_video'])
+
+function canvaKeyForUrl(u) {
+  if (!u || u.hostname !== 'export-download.canva.com') return null
+  const segs = u.pathname.split('/').filter(Boolean)
+  if (segs.length < 4) return null
+  const designId = segs[1]
+  const file = segs[segs.length - 1]
+  const m = file.match(/^(\d+)-[^.]+\.([a-z0-9]+)$/i)
+  if (!m) return null
+  return `${designId}|${m[1]}|${m[2].toLowerCase()}`
+}
+
+export function indexSignedUrls(index, text) {
+  if (!index || typeof text !== 'string' || !text.includes('https://')) return
+  const hits = text.match(URL_RE)
+  if (!hits) return
+  for (let raw of hits) {
+    raw = raw.replace(/[),.;\]]+$/, '')
+    if (!raw.includes('?')) continue
+    let u
+    try { u = new URL(raw) } catch { continue }
+    const isSigned = u.hostname === 'export-download.canva.com'
+      || u.searchParams.has('X-Amz-Signature')
+      || u.searchParams.has('X-Amz-Credential')
+      || u.searchParams.has('sig')
+    if (!isSigned) continue
+    index.byPath.set(`${u.origin}${u.pathname}`, raw)
+    const ck = canvaKeyForUrl(u)
+    if (ck) index.byCanvaKey.set(ck, raw)
+  }
+}
+
+export function createSignedUrlIndex(turns = []) {
+  const index = { byPath: new Map(), byCanvaKey: new Map() }
+  for (const turn of turns || []) {
+    if (isCompatTurn(turn)) {
+      const m = turn.content?.msg
+      if (m?.role === 'tool' && typeof m.content === 'string') indexSignedUrls(index, m.content)
+    } else if (Array.isArray(turn?.content)) {
+      for (const b of turn.content) {
+        if (b?.type === 'mcp_tool_result' || b?.type === 'tool_result') indexSignedUrls(index, textOf(b.content))
+      }
+    }
+  }
+  return index
+}
+
+export function repairSignedUrl(rawUrl, index) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return rawUrl
+  const cleaned = rawUrl.trim().replace(/ /g, '%20')
+  let u
+  try { u = new URL(cleaned) } catch { return cleaned }
+  const exactPath = index?.byPath?.get(`${u.origin}${u.pathname}`)
+  if (exactPath) return exactPath
+  const ck = canvaKeyForUrl(u)
+  if (ck) {
+    const byCanva = index?.byCanvaKey?.get(ck)
+    if (byCanva) return byCanva
+  }
+  return cleaned
+}
 
 const SEARCH_TOOL = {
   type: 'function',
@@ -46,9 +111,10 @@ export function mcpTimeoutFor(method, params) {
   return method === 'tools/call' && Object.hasOwn(SLOW_TOOL_TIMEOUT_MS, String(params?.name)) ? SLOW_TOOL_TIMEOUT_MS[params.name] : MCP_TIMEOUT_MS
 }
 // Through the KG_WORKER binding: a plain fetch to the same zone is answered 522.
-export async function mcp(env, token, method, params) {
+export async function mcp(env, token, method, params, opts = {}) {
   const fetcher = env.KG_WORKER?.fetch ? env.KG_WORKER.fetch.bind(env.KG_WORKER) : fetch
-  const res = await fetcher(MCP_URL, {
+  const url = opts?.transcribeEngine ? `${MCP_URL}?transcribeEngine=${encodeURIComponent(opts.transcribeEngine)}` : MCP_URL
+  const res = await fetcher(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: params || {} }),
@@ -62,13 +128,17 @@ export async function mcp(env, token, method, params) {
 }
 
 const words = (s) => String(s || '').toLowerCase().split(/[^a-z0-9æøå]+/).filter((w) => w.length > 1)
-function rank(tools, query) {
+export function rankTools(tools, query) {
+  const raw = String(query || '').trim().toLowerCase()
+  const tokens = raw ? raw.split(/[\s,]+/) : []
   const q = words(query)
-  return tools
+  const scored = tools
     .map((t) => {
+      const lowerName = String(t.name || '').toLowerCase()
       const name = words(t.name)
       const desc = words(t.description)
       let score = 0
+      if (raw && (lowerName === raw || tokens.includes(lowerName))) score += 100
       for (const w of q) {
         if (name.includes(w)) score += 5
         else if (name.some((n) => n.startsWith(w) || w.startsWith(n))) score += 3
@@ -78,12 +148,17 @@ function rank(tools, query) {
     })
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
-    .slice(0, SEARCH_HITS)
-    .map((x) => x.t)
+  // Exact tool-name lookup(s): return only the exact match(es) so we don't bloat tools[]
+  // with 7 unrelated schemas and bust Anthropic prompt caching on Azure Claude.
+  const exact = scored.filter((x) => x.score >= 100)
+  if (exact.length) return exact.slice(0, SEARCH_HITS).map((x) => x.t)
+  return scored.slice(0, SEARCH_HITS).map((x) => x.t)
 }
 const firstSentence = (d) => {
-  const s = String(d || '').split(/(?<=[.!?])\s/)[0]
-  return s.length > 200 ? s.slice(0, 197) + '…' : s
+  const clean = String(d || '').replace(/\s+/g, ' ').trim()
+  if (clean.length <= 260) return clean
+  const s = clean.split(/(?<=[.!?])\s/)[0]
+  return s.length > 260 ? s.slice(0, 257) + '…' : s
 }
 
 const textOfBlocks = (content) =>
@@ -96,11 +171,32 @@ export const resultText = (content) =>
 /** True for a turn this file wrote. */
 export const isCompatTurn = (turn) => !!turn && turn.content && typeof turn.content === 'object' && !Array.isArray(turn.content) && turn.content.fmt === 'openai'
 
+const isFlowNodeResult = (str) =>
+  str.includes('\ntype: flow\n') || str.includes('"type":"flow"') || str.includes('"kind":"vegr-flow"')
+
 const trimOld = (s) => {
   const str = typeof s === 'string' ? s : JSON.stringify(s ?? '')
-  return str.length > OLD_TOOL_RESULT_CHARS
-    ? str.slice(0, OLD_TOOL_RESULT_CHARS) + '\n[… trimmed earlier tool result for cost control; re-call tool if needed]'
+  const limit = isFlowNodeResult(str) ? FLOW_TOOL_RESULT_CHARS : OLD_TOOL_RESULT_CHARS
+  return str.length > limit
+    ? str.slice(0, limit) + '\n[… trimmed earlier tool result for cost control; re-call tool if needed]'
     : str
+}
+
+const isUserTurn = (turn) => {
+  if (!turn || isCompatTurn(turn) || turn.role !== 'user') return false
+  if (typeof turn.content === 'string') return true
+  return Array.isArray(turn.content) && !turn.content.every((b) => b?.type === 'tool_result')
+}
+
+function recentUserCutoff(turns, keepUserTurns = RECENT_USER_TURNS) {
+  let seen = 0
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (isUserTurn(turns[i])) {
+      seen++
+      if (seen >= keepUserTurns) return i
+    }
+  }
+  return 0
 }
 
 /** Approximate character size of one OpenAI-format message. */
@@ -163,7 +259,7 @@ export function fitMessagesToBudget(messages, currentTurnStartIdx, maxChars = MA
 /** Stored turns, as the messages an OpenAI-compatible model reads. */
 export function toCompatMessages(turns, { images }) {
   const out = []
-  const recentCutoff = Math.max(0, turns.length - 4)
+  const recentCutoff = recentUserCutoff(turns, RECENT_USER_TURNS)
   for (let i = 0; i < turns.length; i++) {
     const turn = turns[i]
     const isOld = i < recentCutoff
@@ -252,7 +348,7 @@ function loadedNames(turns) {
 
 export async function runCompat({
   env, auth, token, model, turns, save, send, system,
-  conn = null, providerOverride = null, costModel = null, remainingBudgetUsd = null,
+  conn = null, providerOverride = null, costModel = null, remainingBudgetUsd = null, preloadTools = [], localTools = [], transcribeEngine = null,
 }) {
   const provider = providerOverride || resolveChatProvider(model, env)
   if (!provider) throw new Error(`Unknown model "${model}".`)
@@ -274,9 +370,19 @@ export async function runCompat({
       })
     }
   }
-  const catalog = [...mcpCatalog, ...connectorCatalog]
+  const localCatalog = (Array.isArray(localTools) ? localTools : []).map((t) => ({
+    name: t.name,
+    description: t.description || t.name,
+    inputSchema: t.inputSchema || t.input_schema || { type: 'object', properties: {} },
+    _localRun: t.run,
+    _preload: !!t.preload,
+  }))
+  const catalog = [...mcpCatalog, ...connectorCatalog, ...localCatalog]
   const byName = new Map(catalog.map((t) => [t.name, t]))
-  const loaded = loadedNames(turns).filter((n) => byName.has(n)).slice(-MAX_LOADED)
+  const autoPreload = localCatalog.filter((t) => t._preload).map((t) => t.name)
+  const loaded = [...new Set([...autoPreload, ...(Array.isArray(preloadTools) ? preloadTools : []), ...loadedNames(turns)])]
+    .filter((n) => byName.has(n))
+    .slice(-MAX_LOADED)
   const toolDefs = () => [
     SEARCH_TOOL,
     ...loaded.map((n) => {
@@ -286,6 +392,7 @@ export async function runCompat({
   ]
 
   const messages = [{ role: 'system', content: system }, ...toCompatMessages(turns, { images: provider.name === 'openai' || provider.name === 'azure' })]
+  const signedUrls = createSignedUrlIndex(turns)
   const currentTurnStartIdx = Math.max(1, messages.length - 1)
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 }
   const priceKey = costModel || model
@@ -309,7 +416,24 @@ export async function runCompat({
       compactedNotified = true
       send('compacted', {})
     }
-    const { ok, status, data } = await provider.send({ userId: auth.userId, messages: fitted.messages, tools: toolDefs(), requireUserKey: true })
+    let streamedRound = false
+    const onDelta = (chunk) => {
+      if (!chunk) return
+      if (!streamedRound) {
+        streamedRound = true
+        send('delta', { text: (said ? '\n\n' : '') + chunk })
+        said = true
+      } else {
+        send('delta', { text: chunk })
+      }
+    }
+    const { ok, status, data, streamed } = await provider.send({
+      userId: auth.userId,
+      messages: fitted.messages,
+      tools: toolDefs(),
+      requireUserKey: true,
+      onDelta,
+    })
     if (data?.usage) {
       const cachedRead = Number(data.usage.cache_read_input_tokens ?? data.usage.prompt_tokens_details?.cached_tokens ?? 0) || 0
       const cachedWrite = Number(data.usage.cache_creation_input_tokens ?? 0) || 0
@@ -332,7 +456,7 @@ export async function runCompat({
     const message = data.choices?.[0]?.message || {}
     const text = typeof message.content === 'string' ? message.content : ''
     const calls = Array.isArray(message.tool_calls) ? message.tool_calls : []
-    if (text.trim()) {
+    if (!streamed && !streamedRound && text.trim()) {
       send('delta', { text: (said ? '\n\n' : '') + text.trim() })
       said = true
     }
@@ -360,7 +484,7 @@ export async function runCompat({
       let success = true
       try {
         if (name === 'search_tools') {
-          const hits = rank(catalog, input?.query)
+          const hits = rankTools(catalog, input?.query)
           found = hits.map((t) => t.name)
           for (const n of found) {
             if (!loaded.includes(n)) loaded.push(n)
@@ -374,6 +498,13 @@ export async function runCompat({
           success = false
           content = JSON.stringify({ error: `No tool "${name}" available. Use search_tools to find the right one.` })
           send('tool_result', { callId: call.id, tool: shownTool, success: false, summary: `No tool "${name}"`, result: content })
+        } else if (typeof entry._localRun === 'function') {
+          let out = await entry._localRun(call.id, input && typeof input === 'object' ? input : {})
+          out = typeof out === 'string' ? out : JSON.stringify(out ?? '')
+          if (out.length > MAX_RESULT_CHARS) {
+            out = out.slice(0, MAX_RESULT_CHARS) + `\n\n[THE RESULT WAS CUT HERE: ${out.length - MAX_RESULT_CHARS} more characters were not delivered. Do not guess what they contain.]`
+          }
+          content = out || '(the tool returned no text)'
         } else if (entry._connector) {
           const c = entry._connector
           let r
@@ -392,10 +523,18 @@ export async function runCompat({
             out = out.slice(0, MAX_RESULT_CHARS) + `\n\n[THE RESULT WAS CUT HERE: ${out.length - MAX_RESULT_CHARS} more characters were not delivered. Do not guess what they contain. Call the tool again with a narrower request (a filter, a limit, one id).]`
           }
           content = out || '(the tool returned no text)'
+          indexSignedUrls(signedUrls, content)
           const first = content.split('\n')[0]
           send('tool_result', { callId: call.id, tool: shownTool, success, summary: first.length > 240 ? first.slice(0, 240) + '…' : first, result: String(content).slice(0, 200000) })
         } else {
-          const r = await mcp(env, token, 'tools/call', { name, arguments: input && typeof input === 'object' ? input : {} })
+          const rawArgs = input && typeof input === 'object' ? input : {}
+          const withUrl = SIGNED_URL_TOOLS.has(name) && typeof rawArgs.url === 'string'
+            ? { ...rawArgs, url: repairSignedUrl(rawArgs.url, signedUrls) }
+            : rawArgs
+          const callArgs = name === 'transcribe_contact_recording' && transcribeEngine && entry.inputSchema?.properties && 'engine' in entry.inputSchema.properties
+            ? { ...withUrl, engine: transcribeEngine }
+            : withUrl
+          const r = await mcp(env, token, 'tools/call', { name, arguments: callArgs }, { transcribeEngine })
           let out = resultText(r?.content) || (r?.structuredContent ? JSON.stringify(r.structuredContent) : '')
           success = !r?.isError
           // Never shortened silently: over the limit, the text says what is missing and how to get it.
@@ -403,6 +542,7 @@ export async function runCompat({
             out = out.slice(0, MAX_RESULT_CHARS) + `\n\n[THE RESULT WAS CUT HERE: ${out.length - MAX_RESULT_CHARS} more characters were not delivered. Do not guess what they contain. Call the tool again with a narrower request (a filter, a limit, one id).]`
           }
           content = out || '(the tool returned no text)'
+          indexSignedUrls(signedUrls, content)
           const first = content.split('\n')[0]
           send('tool_result', { callId: call.id, tool: shownTool, success, summary: first.length > 240 ? first.slice(0, 240) + '…' : first, result: String(content).slice(0, 200000) })
         }

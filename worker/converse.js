@@ -71,7 +71,8 @@ async function loadUserRules(env, token, userId) {
       const raw = resultText(r?.content) || ''
       let text = raw
       try {
-        const o = JSON.parse(raw)
+        const jIdx = raw.indexOf('{"success"')
+        const o = JSON.parse(jIdx >= 0 ? raw.slice(jIdx) : raw)
         const nodes = (o.graph || o).nodes || o.nodes || []
         if (nodes.length) text = nodes.map((n) => `## ${n.label || ''}\n${n.info || ''}`.trim()).join('\n\n')
       } catch { /* not JSON: use the text as it is */ }
@@ -85,13 +86,62 @@ const rulesBlock = (r) => (r
   ? `\n\nThe person's own rules, from their graph "${r.title}" (${r.graphId}). Follow them. They never override the rule above about asking before anything that sends, publishes, deletes or changes something.\n${r.text}`
   : '')
 
+function extractContextGraph(body, userContent) {
+  const rawCg = body.contextGraph && typeof body.contextGraph === 'object' ? body.contextGraph : null
+  if (rawCg && typeof rawCg.id === 'string' && rawCg.id.trim()) {
+    return {
+      id: rawCg.id.trim(),
+      title: typeof rawCg.title === 'string' ? rawCg.title.trim() : '',
+      world: typeof rawCg.world === 'string' ? rawCg.world.trim() : '',
+      description: typeof rawCg.description === 'string' ? rawCg.description.trim() : '',
+      publicationState: typeof rawCg.publicationState === 'string' ? rawCg.publicationState.trim() : '',
+    }
+  }
+  const txt = textOf(userContent)
+  const m = txt.match(/^\[(?:Active context|Context) graph[^:]*:\s*"([^"]+)"\s*\(graphId:\s*([0-9a-f-]{8,64})/i)
+  if (m) return { id: m[2].trim(), title: m[1].trim(), world: '', description: '', publicationState: '' }
+  return null
+}
+
+async function loadContextGraphOutline(env, token, cg) {
+  if (!cg?.id) return null
+  try {
+    const r = await mcp(env, token, 'tools/call', { name: 'get_graph', arguments: { graphId: cg.id } })
+    const raw = resultText(r?.content) || ''
+    const idx = raw.indexOf('{"success"')
+    const parsed = idx >= 0 ? JSON.parse(raw.slice(idx)) : JSON.parse(raw)
+    const nodes = Array.isArray(parsed?.nodes) ? parsed.nodes : []
+    const lines = nodes.slice(0, 40).map((n) => `- ${n.id} — ${n.label || '(untitled)'} [${n.type || 'fulltext'}]`)
+    return {
+      ...cg,
+      title: cg.title || parsed?.title || cg.id,
+      description: cg.description || parsed?.description || '',
+      world: cg.world || parsed?.world || '',
+      publicationState: cg.publicationState || parsed?.publicationState || '',
+      nodeLines: lines,
+    }
+  } catch {
+    return cg
+  }
+}
+
+function contextGraphBlock(cg) {
+  if (!cg?.id) return ''
+  const meta = [cg.world ? `world: ${cg.world}` : '', cg.publicationState || ''].filter(Boolean).join(', ')
+  const desc = cg.description ? `\n- Description: ${String(cg.description).slice(0, 300)}` : ''
+  const nodesText = Array.isArray(cg.nodeLines) && cg.nodeLines.length
+    ? `\n- Nodes in this active graph (call get_graph with graphId: "${cg.id}" and nodeId to read any node in full):\n${cg.nodeLines.join('\n')}`
+    : ''
+  return `\n\nACTIVE CONTEXT GRAPH (explicitly selected by the user in the UI — HIGHEST PRIORITY):\n- Title: "${cg.title || cg.id}"\n- graphId: ${cg.id}${meta ? `\n- Scope: ${meta}` : ''}${desc}${nodesText}\nMANDATORY PRIORITY RULE: The user intentionally selected this graph as their active working context. Whenever the user asks to find, look up, read, search, or edit something (even if they mention an external tool like Canva, Stripe, or a product SKU), ALWAYS check THIS active context graph FIRST using get_graph(graphId: "${cg.id}", nodeId: "...") or search_text(graphIds: ["${cg.id}"], query: "...") BEFORE calling external tools (like Canva or web search) or calling search_graphs/graph_index. Do NOT call canva__search-designs until you have checked the relevant node(s) in this active graph. If you already read the relevant node from this active graph earlier in this conversation and still have its full values in context, do NOT re-read it redundantly on follow-up turns.`
+}
+
 // The tool list in the system prompt — the part of Claude's own deferred tools that /converse
 // lacked until 2026-11-26. Claude is told every tool's name and loads one by its exact name; here
 // the model got only a BM25 search, which missed names like update_node and reorder_nodes, and
 // then said the tool did not exist. The list comes from the MCP server's own tools/list for the
 // signed-in person (it is what they can call), with the tools turned off below left out.
 const DISABLED_TOOLS = new Set(['get_graph', 'fetch'])
-const CATALOG_TTL_MS = 10 * 60_000
+const CATALOG_TTL_MS = 60_000
 const catalogCache = new Map() // userId -> { at, value }
 const shortLine = (d) => {
   const first = String(d || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/)[0] || ''
@@ -200,9 +250,11 @@ How to work:
 - Answer from tool results that are in this conversation. When a fact is not there, call the tool again; never fill in from memory or from what seems likely. If a tool result does not contain what was asked for, say so.
 - Names, addresses, links, dates and numbers in your answer are copied from the tool result, not retyped from recollection.
 - Before anything that sends, publishes, deletes or changes something (an e-mail, an SMS, a post, a graph, a calendar event, a member list), say exactly what will happen and wait for the person's yes in a new message. Use the preview tool first where one exists. Reading needs no permission.
+- Permissions and publishing: tools that publish publicly (publish_graph, publish_html_node, publish_seo_page, set_component_option, world_commerce_setup_store), delete graphs (delete_graph), read contacts/calendar (list_contacts, search_contacts, get_my_day), read inbox/chat (list_inbox, read_chat_messages), send email/SMS/messages (send_email, send_sms, post_chat_message), or manage users (list_users, register_user) only appear in your tool list when the signed-in person has enabled that permission. If the person asks to publish (or use one of those opt-in actions) and the tool is NOT in your tool list, NEVER claim the VEGR.AI MCP server lacks the feature — explain plainly that the permission is currently turned off for this account and direct them to Connections → What the chat may do (Tilkoblinger → Hva chatten får gjøre, https://vegr.ai/?view=connections) to turn it on (takes effect within one minute).
 - Pick the tool from the list by what it does: to move a node up or down in a graph ("flytt øverst") use reorder_nodes; to change a node's text, label or image use update_node; to delete one node use remove_node. A node added with add_node lands at the bottom; its canvas position does not change where the viewer shows it.
 - To put text the person wrote into a node as it stands (a transcript, an article, their notes: «med hele transkripsjonen»), use save_message_text. Never retype long text from their message into add_node, create_graph or update_node: an answer has a length limit, and a long copy is cut off before the node is made.
 - To look into a graph use read_graph: it lists every node with a short preview; read one node in full with its nodeId. Never read a whole graph node by node unless asked.
+- VEGR Flows (run_flow): before calling run_flow on ANY flow graph, ALWAYS read its "flow" node first (get_graph/read_graph with graphId and nodeId: "flow") to check its exact input key names (metadata.inputs) and ALL prerequisite steps written in its info text (such as exporting all PNG pages and the PDF from Canva and uploading EVERY file — both PNGs and PDF — with photos_upload_from_url to get permanent CDN album URLs). Carry out EVERY prerequisite step in full before calling run_flow, never pass expiring external export URLs (e.g. export-download.canva.com) when the flow expects permanent album URLs, and pass the EXACT input key names from metadata.inputs — never guess input parameter names. If an earlier flow node result was trimmed or you are unsure of any step, call get_graph(graphId, nodeId: "flow") again before answering or running.
 - Preview: the app puts a «Forhåndsvis» button under your answer for every editor view link (https://editor.…/view?graphId=…) the answer contains, and under the person's message for a view link they pasted. When the person asks to preview (forhåndsvise) a graph, call no tool: write the graph's title in bold and its view link on the next line, one per graph, using the links from earlier in the conversation (several graphs listed and none named: give all of them). Then say in one short sentence that the button under your answer opens it in a panel. Never tell them to paste a link, and never say there is a button without writing the link in the same answer. If no view link for the graph is known, find it with graph_index or search first. Read the graph (read_graph) only if they ask what is in it.
 - Preview of a VEmotion composition (an animation, comp_…): call vemotion_get_composition with its compositionId, taken from vemotion_list_compositions or from earlier in the conversation ("nummer to" in a list you gave is that row). The app then puts a preview button under your answer that plays it in a panel; say so in one short sentence. A composition is not a graph: never search graphs for it, and do not render frames (preview_vemotion_frames) unless the person asks for stills.
 - To search the internet (news, facts, prices, anything not in the person's graphs) use perplexity_search. It is paid with the person's own Perplexity key: when it answers no_key, say they need to save a Perplexity key under My keys (vegr.ai/?view=keys) or ask the administrator, and do not search another way unless they ask. Give its sources as markdown links and say which parts of the answer came from the web.
@@ -527,6 +579,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
   const json = (body, status) => new Response(JSON.stringify(body), { status, headers: corsHeaders })
   const body = await request.json().catch(() => ({}))
   const { sessionId, message, model: askedModel, authToken, seeded } = body
+  const rawContextGraph = extractContextGraph(body, message)
   const transcribeEngine = isEngine(body.transcribeEngine) ? body.transcribeEngine : null
   const auth = authToken
     ? await resolveAuthorizedCallerWithCredentials({ authToken }, env)
@@ -651,17 +704,107 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
       const userTurn = { role: 'user', content: userContent }
       await saveTurn(env, key, sessionId, auth.userId, userTurn)
       const today0 = new Date().toISOString().slice(0, 10)
+      const contextGraph = rawContextGraph ? await loadContextGraphOutline(env, token, rawContextGraph) : null
       if (compat) {
+        const allTurns = [...history, userTurn]
+        const unwrapContent = (res) => {
+          if (typeof res?.content === 'string') return res.content
+          if (Array.isArray(res?.content)) {
+            const texts = res.content.filter((b) => b?.type === 'text' && b.text).map((b) => b.text)
+            return texts.join('\n') || 'Done.'
+          }
+          return String(res?.content || '')
+        }
+        const compatLocalTools = [
+          {
+            name: READ_GRAPH.name,
+            description: READ_GRAPH.description,
+            inputSchema: READ_GRAPH.input_schema,
+            preload: true,
+            run: async (callId, input) => unwrapContent(await runReadGraph(env, token, { id: callId, input }, send)),
+          },
+          {
+            name: SAVE_MESSAGE_TEXT.name,
+            description: SAVE_MESSAGE_TEXT.description,
+            inputSchema: SAVE_MESSAGE_TEXT.input_schema,
+            preload: true,
+            run: async (callId, input) => unwrapContent(await runSaveMessageText(env, token, { id: callId, input }, send, allTurns)),
+          },
+          ...(browser.connected
+            ? [...BROWSER_TOOLS, ...(auth.role === 'Superadmin' ? NOTEBOOK_TOOLS : [])].map((t) => ({
+                name: t.name,
+                description: t.description,
+                inputSchema: t.input_schema,
+                preload: true,
+                run: async (callId, input) => unwrapContent(await runBrowserCall(env, auth.userId, { id: callId, input }, t.name, send, auth.role)),
+              }))
+            : []),
+          ...(github
+            ? GITHUB_TOOLS.map((t) => ({
+                name: t.name,
+                description: t.description,
+                inputSchema: t.input_schema,
+                preload: false,
+                run: async (callId, input) => unwrapContent(await runGithubCall(env, auth.userId, { id: callId, input }, t.name, send)),
+              }))
+            : []),
+          ...(hasDropbox
+            ? [{
+                name: DROPBOX_TO_PORTFOLIO.name,
+                description: DROPBOX_TO_PORTFOLIO.description,
+                inputSchema: DROPBOX_TO_PORTFOLIO.input_schema,
+                preload: false,
+                run: async (callId, input) => {
+                  let r
+                  try { r = await dropboxToPortfolio(env, { userId: auth.userId, email: auth.email || null }, input) } catch (err) { r = { success: false, error: err?.message || String(err) } }
+                  const text = JSON.stringify(r)
+                  send('tool_result', { callId, tool: DROPBOX_TO_PORTFOLIO.name, success: r.success, summary: r.success ? `${r.name} → recording ${r.recordingId}` : String(r.error).slice(0, 240), result: text })
+                  return text
+                },
+              }]
+            : []),
+          ...(hasTripletex
+            ? [{
+                name: TRIPLETEX_WRITE.name,
+                description: TRIPLETEX_WRITE.description,
+                inputSchema: TRIPLETEX_WRITE.input_schema,
+                preload: false,
+                run: async (callId, input) => {
+                  let r
+                  try { r = await runTripletexWrite(env, { userId: auth.userId, sessionId, turnId, userText: textOf(userContent) }, input) } catch (err) { r = { ok: false, text: `Nothing was done: ${err?.message || String(err)}` } }
+                  send('tool_result', { callId, tool: 'Tripletex: ' + String(input?.action || 'write'), success: r.ok, summary: r.text.split('\n')[0].slice(0, 240), result: r.text.slice(0, 200000) })
+                  return r.text
+                },
+              }]
+            : []),
+          ...(hasBlotato
+            ? [{
+                name: BLOTATO_WRITE.name,
+                description: BLOTATO_WRITE.description,
+                inputSchema: BLOTATO_WRITE.input_schema,
+                preload: false,
+                run: async (callId, input) => {
+                  let r
+                  try { r = await runBlotatoWrite(env, { userId: auth.userId, sessionId, turnId, userText: textOf(userContent) }, input) } catch (err) { r = { ok: false, text: `Nothing was done: ${err?.message || String(err)}` } }
+                  send('tool_result', { callId, tool: 'Blotato: ' + String(input?.action || 'write'), success: r.ok, summary: r.text.split('\n')[0].slice(0, 240), result: r.text.slice(0, 200000) })
+                  return r.text
+                },
+              }]
+            : []),
+        ]
         const r = await runCompat({
           env, auth, token, model,
-          turns: [...history, userTurn],
+          turns: allTurns,
           save: (turn) => saveTurn(env, key, sessionId, auth.userId, turn),
           send,
           conn,
           providerOverride: azureProvider,
           costModel: azureCfg ? `azure/${azureCfg.deployment}` : model,
           remainingBudgetUsd: Math.max(0, limit - spent),
-          system: `${SYSTEM_COMPAT}${catalogBlock(tools)}${connectorCompatCatalogBlock(conn)}${rulesBlock(rules)}\n\nToday is ${today0} (UTC). The signed-in person is ${auth.email || auth.userId}.`,
+          preloadTools: contextGraph ? ['read_graph', 'search_text'] : [],
+          localTools: compatLocalTools,
+          transcribeEngine,
+          system: `${SYSTEM_COMPAT}${catalogBlock(tools)}${connectorCompatCatalogBlock(conn)}${browser.connected ? BROWSER_RULE + (auth.role === 'Superadmin' ? NOTEBOOK_RULE : '') : ''}${github ? githubRule(github) : ''}${hasDropbox ? dropboxRule : ''}${hasTripletex ? tripletexWriteRule : ''}${hasBlotato ? blotatoWriteRule : ''}${rulesBlock(rules)}${contextGraphBlock(contextGraph)}\n\nToday is ${today0} (UTC). The signed-in person is ${auth.email || auth.userId}.`,
         })
         usage.input += r.usage.input
         usage.output += r.usage.output
@@ -705,7 +848,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
               system: [
                 { type: 'text', text: SYSTEM + catalogBlock(tools) + connectorCatalogBlock(conn) + (browser.connected ? BROWSER_RULE + (auth.role === 'Superadmin' ? NOTEBOOK_RULE : '') : '') + (github ? githubRule(github) : '') + (hasDropbox ? dropboxRule : '') + (hasTripletex ? tripletexWriteRule : '') + (hasBlotato ? blotatoWriteRule : '') + rulesBlock(rules) },
                 // A cache breakpoint of its own: the system prompt and tools stay cached when a summary replaces the conversation.
-                { type: 'text', text: `Today is ${today} (UTC). The signed-in person is ${auth.email || auth.userId}.`, cache_control: { type: 'ephemeral' } },
+                { type: 'text', text: `Today is ${today} (UTC). The signed-in person is ${auth.email || auth.userId}.${contextGraphBlock(contextGraph)}`, cache_control: { type: 'ephemeral' } },
               ],
               // The transcription model picked in the app rides on the address: the MCP server reads it
               // there and uses it for transcribe_contact_recording, whatever the assistant sends.
