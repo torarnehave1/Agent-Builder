@@ -347,4 +347,39 @@ assert.equal(a[0].type, 'thinking', 'thinking stays first')
   assert.equal(disc.revoked, false)
 }
 
+// ── 9. Timeout isolation: a hanging connector fails fast and never stalls /converse ──
+{
+  const fastFetch = async (url, init = {}) => {
+    const u = String(url)
+    if (u === 'https://mcp.blotato.com/mcp') {
+      const msg = JSON.parse(init.body || '{}')
+      if (msg.method === 'initialize') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {} } }), {
+          status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': 'b-1' },
+        })
+      }
+      if (!msg.id) return new Response(null, { status: 202 })
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0', id: msg.id,
+        result: { tools: [{ name: 'blotato_get_user', description: 'Profile.', annotations: { readOnlyHint: true } }] },
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(null, { status: 204 })
+  }
+  await connectWithApiKey(env, 'user-timeout', 'blotato', 'k-fast', { fetch: fastFetch, now: () => 1_700_000_000_000 }, { role: 'Superadmin' })
+  // Simulate a slow/hanging Blotato server on a cold cache
+  const hangingFetch = () => new Promise(() => {})
+  const t0 = Date.now()
+  const res = await loadActiveConnectors(env, 'user-timeout', {
+    fetch: hangingFetch,
+    now: () => 1_700_000_000_000 + 20 * 60_000,
+    discoveryTimeoutMs: 120,
+  })
+  const elapsed = Date.now() - t0
+  assert.ok(elapsed < 1000, `hanging connector must abort quickly (took ${elapsed}ms)`)
+  assert.equal(res.active.length, 0)
+  assert.deepEqual(res.problems, [{ id: 'blotato', label: 'Blotato', reason: 'unreachable' }])
+  await disconnect(env, 'user-timeout', 'blotato', { fetch: fastFetch })
+}
+
 console.log('test-connectors: all passed')

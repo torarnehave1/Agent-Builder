@@ -23,6 +23,9 @@ export const CALLBACK_PATH = '/connectors/callback'
 export const CLIENT_METADATA_PATH = '/connectors/client-metadata.json'
 export const PENDING_TTL_MS = 10 * 60_000
 export const TOOLS_TTL_MS = 10 * 60_000
+export const TOOLS_STALE_MS = 60 * 60_000
+export const CONNECTOR_DISCOVERY_TIMEOUT_MS = 4_000
+const CONNECTOR_CALL_TIMEOUT_MS = 25_000
 const REFRESH_MARGIN_MS = 2 * 60_000
 const PROTOCOL_VERSION = '2025-06-18'
 const CLIENT_INFO = { name: 'vegr-ai', version: '1.0.0' }
@@ -624,10 +627,28 @@ export function parseSse(text) {
   return out
 }
 
-async function rpc(fetchFn, url, headers, msg) {
-  const res = await fetchFn(url, { method: 'POST', headers, body: JSON.stringify(msg) })
+function withTimeout(promise, ms, label = 'MCP request') {
+  if (!Number.isFinite(ms) || ms <= 0) return promise
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new ConnectorError(`${label} timed out after ${ms} ms`, 'timeout')), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+async function rpc(fetchFn, url, headers, msg, timeoutMs = CONNECTOR_CALL_TIMEOUT_MS) {
+  const signal = typeof AbortSignal?.timeout === 'function' && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? AbortSignal.timeout(timeoutMs)
+    : undefined
+  const res = await withTimeout(
+    fetchFn(url, { method: 'POST', headers, body: JSON.stringify(msg), ...(signal ? { signal } : {}) }),
+    timeoutMs,
+    `MCP ${msg?.method || 'rpc'}`,
+  )
   if (res.status === 401 || res.status === 403) throw new ConnectorError(`MCP server answered HTTP ${res.status}`, 'unauthorized')
-  const text = await res.text()
+  const text = await withTimeout(res.text(), timeoutMs, 'MCP response body')
   if (!res.ok) throw new ConnectorError(`MCP server answered HTTP ${res.status}: ${text.slice(0, 200)}`, 'mcp_http')
   const ct = res.headers.get('content-type') || ''
   let msgs
@@ -639,24 +660,28 @@ async function rpc(fetchFn, url, headers, msg) {
 }
 
 /** Opens one MCP session, runs `work(call)`, closes it. */
-export async function mcpSession(fetchFn, url, token, work) {
+export async function mcpSession(fetchFn, url, token, work, { timeoutMs = CONNECTOR_CALL_TIMEOUT_MS } = {}) {
   const base = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` }
-  const init = await rpc(fetchFn, url, base, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO } })
+  const init = await rpc(fetchFn, url, base, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO } }, timeoutMs)
   const headers = {
     ...base,
     'MCP-Protocol-Version': init.result?.protocolVersion || PROTOCOL_VERSION,
     ...(init.sessionId ? { 'Mcp-Session-Id': init.sessionId } : {}),
   }
-  await fetchFn(url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) }).catch(() => {})
+  await withTimeout(
+    fetchFn(url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) }),
+    timeoutMs,
+    'MCP initialized notification',
+  ).catch(() => {})
   let id = 1
   try {
-    return await work(async (method, params) => (await rpc(fetchFn, url, headers, { jsonrpc: '2.0', id: ++id, method, params })).result)
+    return await work(async (method, params) => (await rpc(fetchFn, url, headers, { jsonrpc: '2.0', id: ++id, method, params }, timeoutMs)).result)
   } finally {
     if (init.sessionId) fetchFn(url, { method: 'DELETE', headers }).catch(() => {})
   }
 }
 
-export async function listServerTools(fetchFn, url, token) {
+export async function listServerTools(fetchFn, url, token, { timeoutMs = CONNECTOR_DISCOVERY_TIMEOUT_MS } = {}) {
   return mcpSession(fetchFn, url, token, async (call) => {
     const all = []
     let cursor
@@ -667,7 +692,7 @@ export async function listServerTools(fetchFn, url, token) {
       if (!cursor) break
     }
     return all
-  })
+  }, { timeoutMs })
 }
 
 /** Call a single tool on a connected remote MCP server (used by non-Claude / Azure chat loops). */
@@ -712,16 +737,21 @@ const shortLine = (d) => {
 
 // ── what /converse uses ──────────────────────────────────────────────────
 const toolsCache = new Map() // `${userId}:${connectorId}` -> { at, tools }
-function forgetTools(userId, connectorId) { toolsCache.delete(`${userId}:${connectorId}`) }
+const toolsInflight = new Map() // `${userId}:${connectorId}` -> Promise
+function forgetTools(userId, connectorId) {
+  toolsCache.delete(`${userId}:${connectorId}`)
+  toolsInflight.delete(`${userId}:${connectorId}`)
+}
 
 /**
  * The person's connected services for this turn: { active: [{id, label, serverName, url, token, tools}],
- * problems: [{id, label, reason}] }. A service that cannot be reached is left out and named in problems,
- * so the turn still runs.
+ * problems: [{id, label, reason}] }. Services load in parallel with a bounded discovery timeout so
+ * one slow external MCP server never stalls chat or live-voice turns.
  */
 export async function loadActiveConnectors(env, userId, deps = {}) {
   const fetchFn = deps.fetch || fetch
   const now = deps.now ? deps.now() : Date.now()
+  const timeoutMs = Number.isFinite(deps.discoveryTimeoutMs) ? deps.discoveryTimeoutMs : CONNECTOR_DISCOVERY_TIMEOUT_MS
   const active = []
   const problems = []
   let rows = []
@@ -732,42 +762,72 @@ export async function loadActiveConnectors(env, userId, deps = {}) {
     console.error('[connectors] list failed', e?.message || e)
     return { active, problems }
   }
-  for (const row of rows) {
+
+  const refreshConnector = (c, token, key, ts) => {
+    const existing = toolsInflight.get(key)
+    if (existing) return existing
+    const p = (async () => {
+      let curToken = token
+      let tools
+      try {
+        tools = await listServerTools(fetchFn, c.mcpUrl, curToken, { timeoutMs })
+      } catch (e) {
+        if (e?.code !== 'unauthorized') throw e
+        curToken = await getAccessToken(env, userId, c.id, deps, { force: true })
+        if (!curToken) return { expired: true }
+        tools = await listServerTools(fetchFn, c.mcpUrl, curToken, { timeoutMs })
+      }
+      const hit = {
+        at: ts,
+        tools: readOnlyTools(tools).map((t) => ({
+          name: t.name,
+          line: shortLine(t.description),
+          description: t.description || t.name,
+          inputSchema: t.inputSchema || { type: 'object', properties: {} },
+        })),
+      }
+      toolsCache.set(key, hit)
+      return { hit, token: curToken }
+    })().finally(() => { toolsInflight.delete(key) })
+    toolsInflight.set(key, p)
+    return p
+  }
+
+  const results = await Promise.all(rows.map(async (row) => {
     const c = CONNECTORS[row.connector_id]
-    if (!c) continue
-    if (row.status !== 'ok') { problems.push({ id: c.id, label: c.label, reason: 'expired' }); continue }
+    if (!c) return null
+    if (row.status !== 'ok') return { problem: { id: c.id, label: c.label, reason: 'expired' } }
     try {
       let token = await getAccessToken(env, userId, c.id, deps)
-      if (!token) { problems.push({ id: c.id, label: c.label, reason: 'expired' }); continue }
+      if (!token) return { problem: { id: c.id, label: c.label, reason: 'expired' } }
       const key = `${userId}:${c.id}`
       let hit = toolsCache.get(key)
-      if (!hit || now - hit.at > TOOLS_TTL_MS) {
-        let tools
-        try {
-          tools = await listServerTools(fetchFn, c.mcpUrl, token)
-        } catch (e) {
-          if (e?.code !== 'unauthorized') throw e
-          token = await getAccessToken(env, userId, c.id, deps, { force: true })
-          if (!token) { problems.push({ id: c.id, label: c.label, reason: 'expired' }); continue }
-          tools = await listServerTools(fetchFn, c.mcpUrl, token)
-        }
-        hit = {
-          at: now,
-          tools: readOnlyTools(tools).map((t) => ({
-            name: t.name,
-            line: shortLine(t.description),
-            description: t.description || t.name,
-            inputSchema: t.inputSchema || { type: 'object', properties: {} },
-          })),
-        }
-        toolsCache.set(key, hit)
+      const age = hit ? now - hit.at : Infinity
+      if (hit && age <= TOOLS_TTL_MS) {
+        // fresh cache hit (0 ms)
+      } else if (hit && age <= TOOLS_STALE_MS && deps.ctx?.waitUntil) {
+        // Stale-while-revalidate when a Worker ctx is available: return immediately, refresh in background
+        deps.ctx.waitUntil(refreshConnector(c, token, key, now).catch((e) => {
+          console.error(`[connectors] background refresh ${c.id} failed`, e?.message || e)
+        }))
+      } else {
+        const refreshed = await refreshConnector(c, token, key, now)
+        if (refreshed?.expired) return { problem: { id: c.id, label: c.label, reason: 'expired' } }
+        hit = refreshed.hit
+        token = refreshed.token || token
       }
-      if (!hit.tools.length) { problems.push({ id: c.id, label: c.label, reason: 'no_read_tools' }); continue }
-      active.push({ id: c.id, label: c.label, serverName: c.serverName, url: c.mcpUrl, token, tools: hit.tools })
+      if (!hit?.tools?.length) return { problem: { id: c.id, label: c.label, reason: 'no_read_tools' } }
+      return { active: { id: c.id, label: c.label, serverName: c.serverName, url: c.mcpUrl, token, tools: hit.tools } }
     } catch (e) {
       console.error(`[connectors] ${c.id} unavailable`, e?.message || e)
-      problems.push({ id: c.id, label: c.label, reason: 'unreachable' })
+      return { problem: { id: c.id, label: c.label, reason: 'unreachable' } }
     }
+  }))
+
+  for (const r of results) {
+    if (!r) continue
+    if (r.active) active.push(r.active)
+    else if (r.problem) problems.push(r.problem)
   }
   return { active, problems }
 }

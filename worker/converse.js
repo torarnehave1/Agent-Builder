@@ -55,32 +55,64 @@ export async function checkDailyBudget(env, userId, role) {
 // read with the person's own token (so only their own graph can ever be found) and its nodes are
 // added to the system prompt. No graph, no rules. Edited in the chat or the editor like any graph.
 const RULES_MAX_CHARS = 8000
+const RULES_FRESH_MS = 60_000
+const RULES_STALE_MS = 15 * 60_000
+const RULES_TIMEOUT_MS = 4_000
 const rulesCache = new Map() // userId -> { at, value }
+const rulesInflight = new Map() // userId -> Promise
 
-async function loadUserRules(env, token, userId) {
+function fetchUserRulesNow(env, token, userId) {
+  const existing = rulesInflight.get(userId)
+  if (existing) return existing
+  const p = (async () => {
+    let value = null
+    let ok = false
+    try {
+      const idx = await mcp(env, token, 'tools/call', { name: 'graph_index', arguments: { metaArea: RULES_META_AREA, brief: true, limit: 1 } })
+      const t = resultText(idx?.content) || ''
+      const j = JSON.parse(t.slice(t.indexOf('{"success"')))
+      const g = (j.graphs || [])[0]
+      ok = true
+      if (g) {
+        const r = await mcp(env, token, 'tools/call', { name: 'get_graph', arguments: { graphId: g.graphId } })
+        const raw = resultText(r?.content) || ''
+        let text = raw
+        try {
+          const jIdx = raw.indexOf('{"success"')
+          const o = JSON.parse(jIdx >= 0 ? raw.slice(jIdx) : raw)
+          const nodes = (o.graph || o).nodes || o.nodes || []
+          if (nodes.length) text = nodes.map((n) => `## ${n.label || ''}\n${n.info || ''}`.trim()).join('\n\n')
+        } catch { /* not JSON: use the text as it is */ }
+        value = { graphId: g.graphId, title: g.title, text: text.slice(0, RULES_MAX_CHARS) }
+      }
+    } catch (e) { console.error('[converse] rules not loaded', e?.message || e) }
+    if (ok) rulesCache.set(userId, { at: Date.now(), value })
+    return value
+  })().finally(() => { rulesInflight.delete(userId) })
+  rulesInflight.set(userId, p)
+  return p
+}
+
+async function loadUserRules(env, token, userId, ctx) {
   const hit = rulesCache.get(userId)
-  if (hit && Date.now() - hit.at < 60_000) return hit.value
-  let value = null
+  const age = hit ? Date.now() - hit.at : Infinity
+  if (hit && age < RULES_FRESH_MS) return hit.value
+  if (hit && age < RULES_STALE_MS) {
+    // Stale-while-revalidate: serve immediately (0 ms) and refresh in background so a 12-World
+    // scan never stalls an active chat or live-voice turn every 60 seconds.
+    const refresh = fetchUserRulesNow(env, token, userId).catch(() => {})
+    if (ctx?.waitUntil) ctx.waitUntil(refresh)
+    return hit.value
+  }
+  let timer
   try {
-    const idx = await mcp(env, token, 'tools/call', { name: 'graph_index', arguments: { metaArea: RULES_META_AREA, brief: true, limit: 1 } })
-    const t = resultText(idx?.content) || ''
-    const j = JSON.parse(t.slice(t.indexOf('{"success"')))
-    const g = (j.graphs || [])[0]
-    if (g) {
-      const r = await mcp(env, token, 'tools/call', { name: 'get_graph', arguments: { graphId: g.graphId } })
-      const raw = resultText(r?.content) || ''
-      let text = raw
-      try {
-        const jIdx = raw.indexOf('{"success"')
-        const o = JSON.parse(jIdx >= 0 ? raw.slice(jIdx) : raw)
-        const nodes = (o.graph || o).nodes || o.nodes || []
-        if (nodes.length) text = nodes.map((n) => `## ${n.label || ''}\n${n.info || ''}`.trim()).join('\n\n')
-      } catch { /* not JSON: use the text as it is */ }
-      value = { graphId: g.graphId, title: g.title, text: text.slice(0, RULES_MAX_CHARS) }
-    }
-  } catch (e) { console.error('[converse] rules not loaded', e?.message || e) }
-  rulesCache.set(userId, { at: Date.now(), value })
-  return value
+    return await Promise.race([
+      fetchUserRulesNow(env, token, userId),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(hit?.value ?? null), RULES_TIMEOUT_MS) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 const rulesBlock = (r) => (r
   ? `\n\nThe person's own rules, from their graph "${r.title}" (${r.graphId}). Follow them. They never override the rule above about asking before anything that sends, publishes, deletes or changes something.\n${r.text}`
@@ -143,6 +175,7 @@ function contextGraphBlock(cg) {
 const DISABLED_TOOLS = new Set(['get_graph', 'fetch'])
 const CATALOG_TTL_MS = 60_000
 const catalogCache = new Map() // userId -> { at, value }
+const catalogInflight = new Map() // userId -> Promise
 const shortLine = (d) => {
   const first = String(d || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/)[0] || ''
   return first.length > 110 ? first.slice(0, 107) + '…' : first
@@ -150,16 +183,22 @@ const shortLine = (d) => {
 async function loadToolCatalog(env, token, userId) {
   const hit = catalogCache.get(userId)
   if (hit && Date.now() - hit.at < CATALOG_TTL_MS) return hit.value
-  let value = []
-  try {
-    const listed = await mcp(env, token, 'tools/list', {})
-    value = (Array.isArray(listed?.tools) ? listed.tools : [])
-      .filter((t) => t?.name && !DISABLED_TOOLS.has(t.name))
-      .map((t) => ({ name: t.name, line: shortLine(t.description) }))
-      .sort((a, b) => a.name.localeCompare(b.name))
-  } catch (e) { console.error('[converse] tool list not loaded', e?.message || e) }
-  if (value.length) catalogCache.set(userId, { at: Date.now(), value })
-  return value
+  const inflight = catalogInflight.get(userId)
+  if (inflight) return inflight
+  const p = (async () => {
+    let value = []
+    try {
+      const listed = await mcp(env, token, 'tools/list', {})
+      value = (Array.isArray(listed?.tools) ? listed.tools : [])
+        .filter((t) => t?.name && !DISABLED_TOOLS.has(t.name))
+        .map((t) => ({ name: t.name, line: shortLine(t.description) }))
+        .sort((a, b) => a.name.localeCompare(b.name))
+    } catch (e) { console.error('[converse] tool list not loaded', e?.message || e) }
+    if (value.length) catalogCache.set(userId, { at: Date.now(), value })
+    return value.length ? value : (hit?.value || [])
+  })().finally(() => { catalogInflight.delete(userId) })
+  catalogInflight.set(userId, p)
+  return p
 }
 const catalogBlock = (tools) => (tools.length
   ? `\n\nTool list — every tool on the VEGR.AI MCP server you can use (${tools.length}). Load one before calling it.\n` +
@@ -598,8 +637,16 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
   const provider = compat ? providerOfModel(askedModel) : 'anthropic'
   let azureCfg = null
   let azureProvider = null
+  let access
+  const [loadedAzureCfg, accessOutcome] = await Promise.all([
+    isAzure ? loadUserAzureModelForRun(env, auth.userId, askedModel) : Promise.resolve(null),
+    checkProviderAccess(env, auth.userId, provider).then(
+      (v) => ({ ok: true, value: v }),
+      (err) => ({ ok: false, err }),
+    ),
+  ])
   if (isAzure) {
-    azureCfg = await loadUserAzureModelForRun(env, auth.userId, askedModel)
+    azureCfg = loadedAzureCfg
     if (!azureCfg) {
       return json({
         error: `Azure-modellen "${askedModel}" ble ikke funnet. Legg den til under Mine nøkler → Azure.`,
@@ -607,16 +654,13 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
       }, 404)
     }
   }
-  let access
-  try {
-    access = await checkProviderAccess(env, auth.userId, provider)
-  } catch (e) {
-    if (isAzure && azureCfg?.ownKey) {
-      access = { granted: true, apiKey: null, dailyLimitUsd: null }
-    } else {
-      console.error('[converse] access check failed — refusing', e?.message || e)
-      return json({ error: 'Tilgangen kunne ikke sjekkes akkurat nå. Prøv igjen om litt.', code: 'access_check_failed' }, 503)
-    }
+  if (accessOutcome.ok) {
+    access = accessOutcome.value
+  } else if (isAzure && azureCfg?.ownKey) {
+    access = { granted: true, apiKey: null, dailyLimitUsd: null }
+  } else {
+    console.error('[converse] access check failed — refusing', accessOutcome.err?.message || accessOutcome.err)
+    return json({ error: 'Tilgangen kunne ikke sjekkes akkurat nå. Prøv igjen om litt.', code: 'access_check_failed' }, 503)
   }
   if (isAzure) {
     const effectiveAzureKey = azureCfg.ownKey || (access.granted && !access.keyMissing ? access.apiKey : null)
@@ -662,14 +706,24 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
 
   ctx.waitUntil((async () => {
     const started = Date.now()
-    const [rules, tools] = await Promise.all([loadUserRules(env, token, auth.userId), loadToolCatalog(env, token, auth.userId)])
-    const browser = await browserStatus(env, auth.userId).catch(() => ({ connected: false }))
-    const github = await getGithubConnection(env, auth.userId).catch(() => null)
-    // Connectors (2026-12-03): the person's own services (Dropbox …), read only. A failure leaves them out.
-    const conn = await loadActiveConnectors(env, auth.userId).catch((e) => {
-      console.error('[converse] connectors not loaded', e?.message || e)
-      return { active: [], problems: [] }
-    })
+    // Run all independent turn-setup lookups in one parallel wave so cold isolates or slow
+    // third-party connectors never stack sequentially before the model is called.
+    const browserWithTimeout = Promise.race([
+      browserStatus(env, auth.userId).catch(() => ({ connected: false })),
+      new Promise((resolve) => setTimeout(() => resolve({ connected: false }), 1500)),
+    ])
+    const [rules, tools, browser, github, conn, contextGraph, key] = await Promise.all([
+      loadUserRules(env, token, auth.userId, ctx),
+      loadToolCatalog(env, token, auth.userId),
+      browserWithTimeout,
+      getGithubConnection(env, auth.userId).catch(() => null),
+      loadActiveConnectors(env, auth.userId, { ctx }).catch((e) => {
+        console.error('[converse] connectors not loaded', e?.message || e)
+        return { active: [], problems: [] }
+      }),
+      rawContextGraph ? loadContextGraphOutline(env, token, rawContextGraph) : Promise.resolve(null),
+      ensureTable(env.DB).then(() => turnKey(env)),
+    ])
     const hasDropbox = conn.active.some((c) => c.id === 'dropbox')
     // Tripletex orders and invoices (2026-12-04): written here, after the person's yes — tripletex-write.js.
     const hasTripletex = conn.active.some((c) => c.id === 'tripletex')
@@ -689,8 +743,6 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
       send('usage', { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, model, ms: Date.now() - started, costUsd })
     }
     try {
-      await ensureTable(env.DB)
-      const key = await turnKey(env)
       let history = await loadTurns(env, key, sessionId, auth.userId)
       if (!history.length && seeded !== false) {
         // The browser saved this very message to chat-history before calling: leave it out.
@@ -704,7 +756,6 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
       const userTurn = { role: 'user', content: userContent }
       await saveTurn(env, key, sessionId, auth.userId, userTurn)
       const today0 = new Date().toISOString().slice(0, 10)
-      const contextGraph = rawContextGraph ? await loadContextGraphOutline(env, token, rawContextGraph) : null
       if (compat) {
         const allTurns = [...history, userTurn]
         const unwrapContent = (res) => {
