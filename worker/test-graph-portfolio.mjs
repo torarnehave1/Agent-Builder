@@ -33,7 +33,7 @@ const need = [
   'normalizeVideoUrl', 'youtubeVideoId', 'youtubeParam', 'youtubeEmbed',
   'shareLink', 'deepLinkId', 'withoutDeepLink', 'shareTargets',
   'isPasswordProtected', 'passwordMatches', 'realtimeVideoUrl', 'cssForHtmlNode',
-  'withAccept', 'tokenHeaders', 'inAreas', 'nextFrameHeight', 'cloudflareVideo',
+  'withAccept', 'tokenHeaders', 'inAreas', 'nextFrameHeight', 'cloudflareVideo', 'printBridge',
   'frontPlan', 'splitStories', 'readFront', 'placeFront', 'searchRows', 'badgePlan', 'graphCategories',
   'parseHiddenIds', 'toggleHiddenId', 'excludeHiddenRows', 'filterAllowedRows',
 ]
@@ -419,6 +419,20 @@ check('areas narrow World rows like a chip does',
   }
   check('junk is ignored', feed(fresh(), 'x', NaN) === 320)
   check('the height is clamped to 40..20000', feed(fresh(), 5) === 40 && feed(fresh(), 1e9) === 20000)
+}
+
+// html-node Print + Full-Page view (2026-12-23): printBridge listens for matching nonce,
+// and every iframe sandbox in graph-portfolio.js must stay free of allow-same-origin.
+{
+  const script = api.printBridge('nonce-42')
+  check('printBridge listens for matching vgpFrame print message',
+    script.includes('vgpFrame==="print"') && script.includes('"nonce-42"') && script.includes('window.print()'))
+  const sandboxes = src.match(/setAttribute\(['"]sandbox['"],\s*['"]([^'"]+)['"]\)/g) || []
+  check('html-node sandboxes never combine allow-same-origin with allow-scripts',
+    sandboxes.length >= 2 && sandboxes.every(s => s.includes('allow-scripts') && !s.includes('allow-same-origin')),
+    JSON.stringify(sandboxes))
+  check('html-node toolbar has both print and fullview controls plus fullpage overlay',
+    src.includes('vgp-page-print') && src.includes('vgp-page-fullview') && src.includes('vgp-fullpage'))
 }
 
 // Front page (2026-11-13). A graph asks for it with a plan in a json-node, normally hidden.

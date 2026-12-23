@@ -167,6 +167,9 @@
       showCard: 'Vis artikkel i porteføljen',
       hiddenBadge: 'Skjult',
       toggleError: 'Kunne ikke oppdatere synlighet:',
+      print: 'Skriv ut',
+      fullView: 'Fullskjermvisning',
+      exitFullView: 'Lukk fullvisning',
     },
     en: {
       empty: 'No published graphs here yet.',
@@ -201,6 +204,9 @@
       showCard: 'Show article in portfolio',
       hiddenBadge: 'Hidden',
       toggleError: 'Could not update visibility:',
+      print: 'Print',
+      fullView: 'Full-page view',
+      exitFullView: 'Exit full view',
     },
   }
 
@@ -1133,7 +1139,21 @@
       '.vgp-audio audio{display:block;width:100%}',
       '.vgp-recording video{display:block;width:100%;height:auto;max-height:70vh;background:#000;border-radius:8px}',
       '.vgp-page{margin:0 0 1.1rem}',
+      '.vgp-page-bar{display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.45rem}',
+      '.vgp-page-title{font:600 .95rem/1.35 inherit;color:var(--v-text,inherit);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.vgp-page-actions{display:flex;align-items:center;gap:.3rem;margin-left:auto;flex-shrink:0}',
+      '.vgp-page-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:1px solid var(--v-border,rgba(127,127,127,.22));border-radius:8px;background:transparent;color:var(--v-muted,inherit);cursor:pointer;transition:color .12s,background .12s,border-color .12s}',
+      '.vgp-page-btn:hover,.vgp-page-btn:focus-visible{color:var(--v-primary,currentColor);background:color-mix(in srgb,currentColor 8%,transparent);border-color:color-mix(in srgb,currentColor 28%,transparent)}',
+      '.vgp-page-btn svg{width:15px;height:15px;display:block}',
       '.vgp-page iframe{display:block;width:100%;height:320px;border:0;border-radius:10px;background:transparent}',
+      '.vgp-fullpage{position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;background:var(--v-surface,#fff);color:var(--v-text,#1a1a1a)}',
+      '.vgp-fullpage-bar{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.55rem .9rem;border-bottom:1px solid var(--v-border,rgba(127,127,127,.22));flex-shrink:0;background:var(--v-surface,#fff)}',
+      '.vgp-fullpage-title{font:600 .92rem/1.35 inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.vgp-fullpage-actions{display:flex;align-items:center;gap:.4rem;flex-shrink:0}',
+      '.vgp-fullpage-btn{display:inline-flex;align-items:center;gap:.35rem;padding:.35rem .65rem;border:1px solid var(--v-border,rgba(127,127,127,.25));border-radius:8px;background:transparent;color:inherit;font:500 .8rem/1.2 inherit;cursor:pointer}',
+      '.vgp-fullpage-btn:hover,.vgp-fullpage-btn:focus-visible{background:color-mix(in srgb,currentColor 8%,transparent)}',
+      '.vgp-fullpage-btn svg{width:14px;height:14px;display:block}',
+      '.vgp-fullpage iframe{flex:1;width:100%;height:100%;border:0;display:block;background:#fff}',
       '.vgp-media-note{margin-top:.5rem;font-size:.85rem;color:var(--v-muted,rgba(127,127,127,.95))}',
       '.vgp-media-note p{margin:0}',
       '.vgp-video{margin:0 0 1.1rem}',
@@ -2006,7 +2026,7 @@
     if (plan.kind === 'mermaid') return diagramEl(plan, opts)
     if (plan.kind === 'audio') return mediaEl(plan, ft, 'audio')
     if (plan.kind === 'recording') return mediaEl(plan, ft, 'video')
-    if (plan.kind === 'page') return pageEl(plan, cssForHtmlNode(graph, node.id), opts.pageStart)
+    if (plan.kind === 'page') return pageEl(plan, cssForHtmlNode(graph, node.id), opts.pageStart, opts.t)
     if (plan.kind === 'video') return videoEl(plan, ft)
     var section = markdownEl(plan.text, ft, node.id)
     section.vgpMarkdown = true
@@ -2341,15 +2361,114 @@
   //  - this page can no longer read the frame, so the frame measures itself and reports
   //    its height by postMessage (heightReporter); the message is trusted only from this
   //    frame's own window, carrying this frame's nonce.
-  function pageEl (plan, css, startHeight) {
+  var PRINT_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>'
+  var MAXIMIZE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>'
+  var MINIMIZE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>'
+
+  function openFullPage (plan, css, t, opener) {
+    var old = document.querySelector('.vgp-fullpage')
+    if (old && old.parentNode) old.parentNode.removeChild(old)
+    var strings = t || TEXT.en
+    var title = plan.label || 'HTML'
+    var overlay = document.createElement('div')
+    overlay.className = 'vgp-fullpage'
+    overlay.setAttribute('role', 'dialog')
+    overlay.setAttribute('aria-modal', 'true')
+    overlay.setAttribute('aria-label', title)
+    var bar = document.createElement('div')
+    bar.className = 'vgp-fullpage-bar'
+    var heading = document.createElement('span')
+    heading.className = 'vgp-fullpage-title'
+    heading.textContent = title
+    bar.appendChild(heading)
+    var actions = document.createElement('div')
+    actions.className = 'vgp-fullpage-actions'
+    var fpNonce = 'vgpfp' + Math.random().toString(36).slice(2) + Date.now().toString(36)
+    var printBtn = document.createElement('button')
+    printBtn.type = 'button'
+    printBtn.className = 'vgp-fullpage-btn vgp-fullpage-print'
+    printBtn.title = strings.print || 'Print'
+    printBtn.setAttribute('aria-label', strings.print || 'Print')
+    printBtn.innerHTML = PRINT_SVG + '<span>' + (strings.print || 'Print') + '</span>'
+    var closeBtn = document.createElement('button')
+    closeBtn.type = 'button'
+    closeBtn.className = 'vgp-fullpage-btn vgp-fullpage-close'
+    closeBtn.title = strings.exitFullView || 'Exit full view'
+    closeBtn.setAttribute('aria-label', strings.exitFullView || 'Exit full view')
+    closeBtn.innerHTML = MINIMIZE_SVG + '<span>' + (strings.exitFullView || 'Exit full view') + '</span>'
+    actions.appendChild(printBtn)
+    actions.appendChild(closeBtn)
+    bar.appendChild(actions)
+    overlay.appendChild(bar)
+    var frame = document.createElement('iframe')
+    frame.title = title
+    frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals')
+    frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin')
+    frame.srcdoc = pageSource(plan.text, css, fpNonce, true)
+    overlay.appendChild(frame)
+    printBtn.addEventListener('click', function () {
+      if (frame.contentWindow) frame.contentWindow.postMessage({ vgpFrame: 'print', nonce: fpNonce }, '*')
+    })
+    function close () {
+      document.removeEventListener('keydown', onKey, true)
+      if (overlay.parentNode) overlay.parentNode.removeChild(overlay)
+      if (opener && typeof opener.focus === 'function') opener.focus()
+    }
+    function onKey (e) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        close()
+      }
+    }
+    closeBtn.addEventListener('click', close)
+    document.addEventListener('keydown', onKey, true)
+    document.body.appendChild(overlay)
+    closeBtn.focus()
+  }
+
+  function pageEl (plan, css, startHeight, t) {
+    var strings = t || TEXT.en
     var wrap = document.createElement('div')
     wrap.className = 'vgp-page'
+    var nonce = 'vgp' + Math.random().toString(36).slice(2) + Date.now().toString(36)
+    var bar = document.createElement('div')
+    bar.className = 'vgp-page-bar'
+    if (plan.label) {
+      var titleEl = document.createElement('span')
+      titleEl.className = 'vgp-page-title'
+      titleEl.textContent = plan.label
+      bar.appendChild(titleEl)
+    }
+    var actions = document.createElement('div')
+    actions.className = 'vgp-page-actions'
+    var printBtn = document.createElement('button')
+    printBtn.type = 'button'
+    printBtn.className = 'vgp-page-btn vgp-page-print'
+    printBtn.title = strings.print || 'Print'
+    printBtn.setAttribute('aria-label', (strings.print || 'Print') + (plan.label ? ' ' + plan.label : ''))
+    printBtn.innerHTML = PRINT_SVG
+    var fullBtn = document.createElement('button')
+    fullBtn.type = 'button'
+    fullBtn.className = 'vgp-page-btn vgp-page-fullview'
+    fullBtn.title = strings.fullView || 'Full-page view'
+    fullBtn.setAttribute('aria-label', (strings.fullView || 'Full-page view') + (plan.label ? ' ' + plan.label : ''))
+    fullBtn.innerHTML = MAXIMIZE_SVG
+    actions.appendChild(printBtn)
+    actions.appendChild(fullBtn)
+    bar.appendChild(actions)
+    wrap.appendChild(bar)
     var frame = document.createElement('iframe')
     frame.title = plan.label || 'HTML'
-    frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox')
+    frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals')
     frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin')
-    var nonce = 'vgp' + Math.random().toString(36).slice(2) + Date.now().toString(36)
-    frame.srcdoc = pageSource(plan.text, css, nonce)
+    frame.srcdoc = pageSource(plan.text, css, nonce, false)
+    printBtn.addEventListener('click', function () {
+      if (frame.contentWindow) frame.contentWindow.postMessage({ vgpFrame: 'print', nonce: nonce }, '*')
+    })
+    fullBtn.addEventListener('click', function () {
+      openFullPage(plan, css, strings, fullBtn)
+    })
     // A page laid out to FILL its frame (html,body{height:100%}) reports the frame's own
     // height back, so it never grows past where it starts. The front page gives such a
     // page room with a taller start; a page with a height of its own still shrinks to it.
@@ -2440,7 +2559,11 @@
   // removed, javascript:/data:text/html urls stripped, the css-nodes added, links pointed
   // at a new tab, and the height reporter added last. The node's own scripts and event
   // handlers stay: the sandbox above is what keeps them away from this page.
-  function pageSource (html, css, nonce) {
+  function printBridge (nonce) {
+    return '(function(){var n=' + JSON.stringify(nonce) + ';window.addEventListener("message",function(e){var d=e&&e.data;if(d&&d.vgpFrame==="print"&&d.nonce===n){window.focus();window.print()}})})();'
+  }
+
+  function pageSource (html, css, nonce, fullPage) {
     var doc = new DOMParser().parseFromString(String(html), 'text/html')
     ;['object', 'embed', 'base', 'meta[http-equiv]'].forEach(function (sel) {
       Array.prototype.forEach.call(doc.querySelectorAll(sel), function (el) { el.parentNode.removeChild(el) })
@@ -2461,14 +2584,16 @@
     var base = doc.createElement('base')
     base.setAttribute('target', '_blank')
     doc.head.insertBefore(base, doc.head.firstChild)
-    // The frame is sized to its content, so its own vertical scrollbar would only ever
-    // flash while the height settles.
-    var fit = doc.createElement('style')
-    fit.textContent = 'html{overflow-y:hidden}'
-    doc.head.appendChild(fit)
+    // In inline mode the frame is sized to its content so its own scrollbar is hidden;
+    // in full-page overlay mode the frame fills the viewport and scrolls natively.
+    if (!fullPage) {
+      var fit = doc.createElement('style')
+      fit.textContent = 'html{overflow-y:hidden}'
+      doc.head.appendChild(fit)
+    }
     if (nonce) {
       var reporter = doc.createElement('script')
-      reporter.textContent = heightReporter(nonce)
+      reporter.textContent = (fullPage ? '' : heightReporter(nonce)) + printBridge(nonce)
       doc.body.appendChild(reporter)
     }
     return '<!DOCTYPE html>' + doc.documentElement.outerHTML
