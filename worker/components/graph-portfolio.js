@@ -468,6 +468,17 @@
       if (cf && cf.kind === 'stream') return { kind: 'video', text: info, label: label, src: cf.src }
       if (cf && cf.kind === 'file') return { kind: 'recording', text: info, label: label, src: cf.src }
     }
+    // An album-video node carries a full public http(s) URL to a video in a Photos album
+    // in path (mp4, m4v, webm or mov); info is its description. With no branch here it
+    // fell through to markdown and the reader got only its note and no player (seen
+    // 2026-12-23 on iiba.vegr.ai, graph 9c20c5cf). Same rule as GNewAlbumVideoNode.vue:
+    // only a full http(s) URL — never rebuilt from a bucket key, because a World with its
+    // own storage serves from another host. A path that is not http(s) falls through, so
+    // the note still shows.
+    if (type === 'album-video') {
+      var av = String((node && node.path) || '').trim()
+      if (/^https?:\/\//i.test(av)) return { kind: 'recording', text: info, label: label, src: av }
+    }
     // A youtube-video node likewise keeps the video out of info, which holds its
     // description. Without this branch the reader got the description and no video.
     // A node whose url cannot be read falls through, so the description still shows.

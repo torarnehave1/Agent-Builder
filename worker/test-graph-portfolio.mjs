@@ -250,6 +250,25 @@ check('a Stream id inside a pasted iframe in info is read',
 check('a cloudflare-video with no video falls back to its note', cfv({ path: '' }).kind === 'markdown')
 check('a javascript: path is never a video', cfv({ path: 'javascript:alert(1).mp4' }).kind === 'markdown')
 
+// album-video: the viewer's rule (GNewAlbumVideoNode.vue). The mp4 path is a REAL node
+// path from graph 9c20c5cf (2026-12-23 on iiba.vegr.ai). Always a full http(s) url —
+// never rebuilt from a bare key.
+const av = (node) => api.nodeRenderPlan(Object.assign({ type: 'album-video', label: 'Garnet Presentation – English', info: 'Walkthrough' }, node))
+check('an album-video with an https MP4 url plays as a recording',
+  (p => p.kind === 'recording' && p.src === 'https://vegvisr.imgix.net/1797922098619-1.mp4' && p.label === 'Garnet Presentation – English' && p.text === 'Walkthrough')(
+    av({ path: 'https://vegvisr.imgix.net/1797922098619-1.mp4' })))
+check('an album-video with no info note still plays as a recording',
+  (p => p.kind === 'recording' && p.src === 'https://vegvisr.imgix.net/1795078185173-1.mp4')(
+    av({ info: '', path: 'https://vegvisr.imgix.net/1795078185173-1.mp4' })))
+check('an album-video type matches case-insensitively',
+  av({ type: 'Album-Video', path: 'https://vegvisr.imgix.net/1797922098619-1.mp4' }).kind === 'recording')
+check('an album-video bare key is not rebuilt into a url and falls back to its note',
+  av({ path: '1797922098619-1.mp4' }).kind === 'markdown')
+check('an album-video with a javascript: or data: path falls back to its note',
+  av({ path: 'javascript:alert(1)' }).kind === 'markdown' && av({ path: 'data:video/mp4;base64,AAAA' }).kind === 'markdown')
+check('an album-video with no path and no note is skipped',
+  av({ path: '', info: '' }).kind === 'skip')
+
 // 9a. realtime-video: the viewer's key rule (GNewRealtimeVideoNode.vue). The first value is
 // the REAL node path from a2341af7.
 const rv = (node) => api.nodeRenderPlan(Object.assign({ type: 'realtime-video', label: 'Realtime Video', info: 'Meeting recording' }, node))
