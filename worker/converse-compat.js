@@ -92,7 +92,7 @@ const SEARCH_TOOL = {
   function: {
     name: 'search_tools',
     description:
-      'Find tools of the VEGR.AI MCP server and any connected services (Canva, Dropbox, Tripletex, Blotato, e-mail, SMS, knowledge graphs, contacts, calendar, chat groups, images, video, Realtime meeting rooms). Returns the best matches with a one-line description; those tools can then be called directly, with their full input schema. Search before saying something cannot be done.',
+      'Find tools of the VEGR.AI MCP server and any connected services (Canva, Dropbox, Tripletex, Blotato, web search with Perplexity, e-mail, SMS, knowledge graphs, contacts, calendar, chat groups, images, video, Realtime meeting rooms). Returns the best matches with a one-line description; those tools can then be called directly, with their full input schema. Search before saying something cannot be done.',
     parameters: { type: 'object', properties: { query: { type: 'string', description: 'What the tool should do, in a few words.' } }, required: ['query'] },
   },
 }
@@ -133,7 +133,13 @@ export async function mcp(env, token, method, params, opts = {}) {
 const words = (s) => String(s || '').toLowerCase().split(/[^a-z0-9æøå]+/).filter((w) => w.length > 1)
 export function rankTools(tools, query) {
   const raw = String(query || '').trim().toLowerCase()
-  const tokens = raw ? raw.split(/[\s,]+/) : []
+  const tokens = raw ? raw.split(/[\s,]+/).filter(Boolean) : []
+  const allNames = new Set(tools.map((t) => String(t.name || '').toLowerCase()).filter(Boolean))
+  // Only treat the query as an exact tool-name lookup when EVERY token is a tool name
+  // (e.g. "publish_graph" or "publish_graph, create_graph"). Otherwise a natural-language
+  // query containing a single-word tool name like "search" ("perplexity web search internet")
+  // would wrongly match only `search` and drop `perplexity_search`.
+  const isExactLookup = tokens.length > 0 && tokens.every((tok) => allNames.has(tok))
   const q = words(query)
   const scored = tools
     .map((t) => {
@@ -141,7 +147,7 @@ export function rankTools(tools, query) {
       const name = words(t.name)
       const desc = words(t.description)
       let score = 0
-      if (raw && (lowerName === raw || tokens.includes(lowerName))) score += 100
+      if (isExactLookup && tokens.includes(lowerName)) score += 100
       for (const w of q) {
         if (name.includes(w)) score += 5
         else if (name.some((n) => n.startsWith(w) || w.startsWith(n))) score += 3
@@ -153,8 +159,10 @@ export function rankTools(tools, query) {
     .sort((a, b) => b.score - a.score)
   // Exact tool-name lookup(s): return only the exact match(es) so we don't bloat tools[]
   // with 7 unrelated schemas and bust Anthropic prompt caching on Azure Claude.
-  const exact = scored.filter((x) => x.score >= 100)
-  if (exact.length) return exact.slice(0, SEARCH_HITS).map((x) => x.t)
+  if (isExactLookup) {
+    const exact = scored.filter((x) => x.score >= 100)
+    if (exact.length) return exact.slice(0, SEARCH_HITS).map((x) => x.t)
+  }
   return scored.slice(0, SEARCH_HITS).map((x) => x.t)
 }
 const firstSentence = (d) => {

@@ -853,7 +853,7 @@ export async function handleConverse(request, env, ctx, corsHeaders) {
           providerOverride: azureProvider,
           costModel: azureCfg ? `azure/${azureCfg.deployment}` : model,
           remainingBudgetUsd: Math.max(0, limit - spent),
-          preloadTools: contextGraph ? ['read_graph', 'search_text'] : [],
+          preloadTools: contextGraph ? ['read_graph', 'search_text', 'perplexity_search'] : ['perplexity_search'],
           localTools: compatLocalTools,
           transcribeEngine,
           system: `${SYSTEM_COMPAT}${catalogBlock(tools)}${connectorCompatCatalogBlock(conn)}${browser.connected ? BROWSER_RULE + (auth.role === 'Superadmin' ? NOTEBOOK_RULE : '') : ''}${github ? githubRule(github) : ''}${hasDropbox ? dropboxRule : ''}${hasTripletex ? tripletexWriteRule : ''}${hasBlotato ? blotatoWriteRule : ''}${rulesBlock(rules)}${contextGraphBlock(contextGraph)}\n\nToday is ${today0} (UTC). The signed-in person is ${auth.email || auth.userId}.`,

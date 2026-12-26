@@ -438,6 +438,28 @@ assert.equal(repairSignedUrl('https://cdn.example.com/a b.png', idx), 'https://c
     { name: 'create_graph', description: 'Create a graph.' },
   ], 'publish_graph')
   assert.deepEqual(hits.map((h) => h.name), ['publish_graph'])
+
+  const multiExact = rankTools([
+    { name: 'publish_graph', description: 'Publish a graph.' },
+    { name: 'unpublish_graph', description: 'Unpublish a graph.' },
+    { name: 'create_graph', description: 'Create a graph.' },
+  ], 'publish_graph, create_graph')
+  assert.deepEqual(multiExact.map((h) => h.name).sort(), ['create_graph', 'publish_graph'])
+}
+
+// 13. Regression: natural-language queries containing "search" must NOT be hijacked by the 1-word `search` tool
+{
+  const catalog = [
+    { name: 'search', description: 'Search the knowledge graphs available to the authenticated user.' },
+    { name: 'perplexity_search', description: 'Search the internet with Perplexity and get a written answer with its sources: current news, facts, web.' },
+    { name: 'search_contacts', description: 'Search contacts by name, email or phone.' },
+  ]
+  const p1 = rankTools(catalog, 'perplexity web search internet')
+  assert.equal(p1[0].name, 'perplexity_search', 'perplexity_search must rank #1 for "perplexity web search internet"')
+  const p2 = rankTools(catalog, 'Perplexity search web internet facts sources')
+  assert.equal(p2[0].name, 'perplexity_search', 'perplexity_search must rank #1 for "Perplexity search web internet facts sources"')
+  const c1 = rankTools(catalog, 'search contacts')
+  assert.equal(c1[0].name, 'search_contacts', 'search_contacts must rank #1 for "search contacts"')
 }
 
 console.log('test-azure-and-compat: all passed')
